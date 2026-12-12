@@ -108,12 +108,12 @@ export async function fetchCustomerOrders(uid: string, isAdmin: boolean): Promis
         isCustomQuote: Boolean(data.isCustomQuote),
         customerName: String(data.customerName ?? ''),
         mobile: String(data.mobile ?? ''),
-        paymentMethod: (data.paymentMethod ?? 'upi') as PaymentMethod,
+        address: data.address ? String(data.address) : undefined,
+        pincode: data.pincode ? String(data.pincode) : undefined,
+        paymentMethod: (data.paymentMethod === 'cash' ? 'cash' : 'upi') as PaymentMethod,
         paymentStatus: (data.paymentStatus ?? 'pending_verification') as PaymentStatus,
         projectStatus: (data.projectStatus ?? 'request_received') as ProjectStatus,
         paymentReference: String(data.paymentReference ?? ''),
-        razorpayOrderId: data.razorpayOrderId ? String(data.razorpayOrderId) : undefined,
-        razorpayPaymentId: data.razorpayPaymentId ? String(data.razorpayPaymentId) : undefined,
         screenshotLabel: data.screenshotLabel ? String(data.screenshotLabel) : undefined,
         revisions: [],
         createdAt: toIsoString(data.createdAt),
@@ -144,6 +144,8 @@ export async function createOrderInFirestore(params: {
   isCustomQuote: boolean;
   customerName: string;
   mobile: string;
+  address?: string;
+  pincode?: string;
   paymentMethod: PaymentMethod;
 }): Promise<BookingOrder> {
   const orderId = makeDocId('ord');
@@ -168,6 +170,8 @@ export async function createOrderInFirestore(params: {
     isCustomQuote: Boolean(params.isCustomQuote),
     customerName: params.customerName.trim().slice(0, 80),
     mobile: params.mobile.trim().slice(0, 10),
+    ...(params.address ? { address: params.address.trim().slice(0, 300) } : {}),
+    ...(params.pincode ? { pincode: params.pincode.trim().slice(0, 10) } : {}),
     paymentMethod: params.paymentMethod,
     paymentStatus: 'pending_verification' as const,
     projectStatus: 'request_received' as const,
@@ -255,8 +259,6 @@ export async function adminUpdateOrderInFirestore(params: {
   paymentStatus: PaymentStatus;
   projectStatus: ProjectStatus;
   paymentReference: string;
-  razorpayOrderId?: string;
-  razorpayPaymentId?: string;
 }): Promise<void> {
   const path = `orders/${params.orderId}`;
   const updates: Record<string, unknown> = {
@@ -265,8 +267,6 @@ export async function adminUpdateOrderInFirestore(params: {
     paymentReference: params.paymentReference.slice(0, 64),
     updatedAt: serverTimestamp(),
   };
-  if (params.razorpayOrderId) updates.razorpayOrderId = params.razorpayOrderId.slice(0, 64);
-  if (params.razorpayPaymentId) updates.razorpayPaymentId = params.razorpayPaymentId.slice(0, 64);
 
   try {
     await updateDoc(doc(db, 'orders', params.orderId), updates);
@@ -293,10 +293,8 @@ export async function fetchCustomerPayments(uid: string, isAdmin: boolean): Prom
           projectName: String(data.projectName ?? ''),
           customerName: String(data.customerName ?? ''),
           amount: Number(data.amount ?? 0),
-          paymentMethod: (data.paymentMethod ?? 'upi') as PaymentMethod,
+          paymentMethod: (data.paymentMethod === 'cash' ? 'cash' : 'upi') as PaymentMethod,
           referenceNumber: String(data.referenceNumber ?? ''),
-          razorpayOrderId: data.razorpayOrderId ? String(data.razorpayOrderId) : undefined,
-          razorpayPaymentId: data.razorpayPaymentId ? String(data.razorpayPaymentId) : undefined,
           screenshotLabel: data.screenshotLabel ? String(data.screenshotLabel) : undefined,
           status: (data.status ?? 'pending_verification') as PaymentStatus,
           notes: String(data.notes ?? ''),

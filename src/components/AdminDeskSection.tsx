@@ -9,21 +9,27 @@ import {
   Globe,
   HelpCircle,
   LayoutDashboard,
+  LayoutTemplate,
   Layers,
-  LogIn,
+  Lock,
+  MapPin,
   Plus,
   ShieldCheck,
   Sliders,
   Sparkles,
+  Star,
   Tag,
   Trash2,
   XCircle,
 } from 'lucide-react';
 import {
+  ANDROID_IMAGE_PATH,
   BRAND_CONTACT,
+  HERO_IMAGE_PATH,
   PAYMENT_METHOD_DETAILS,
   PAYMENT_STATUS_META,
   PROJECT_STATUS_STEPS,
+  SOFTWARE_IMAGE_PATH,
   getStatusLabel,
 } from '../data/catalog.ts';
 import type { WebsiteFeatureOption, WebsitePackage } from '../data/websitePackages.ts';
@@ -32,11 +38,14 @@ import type {
   BookingOrder,
   CallbackRequest,
   CouponCode,
+  CustomerReview,
+  DashboardConfig,
   FaqItem,
   MayaAdminConfig,
   MayaConversationLog,
   PaymentRecord,
   PaymentStatus,
+  PortfolioItem,
   PricingConfig,
   ProjectStatus,
   ServiceDefinition,
@@ -45,10 +54,8 @@ import type {
 import { formatINR } from '../utils/pricing.ts';
 
 interface AdminDeskSectionProps {
-  isVerifiedCloudAdmin: boolean;
-  userEmail: string | null;
-  authBusy: boolean;
-  onSignIn: () => void;
+  verifiedOwnerEmail: string;
+  onLockOwnDesk: () => Promise<void>;
   orders: BookingOrder[];
   payments: PaymentRecord[];
   services: ServiceDefinition[];
@@ -62,6 +69,9 @@ interface AdminDeskSectionProps {
   tickets: SupportTicket[];
   callbacks: CallbackRequest[];
   auditLogs: AuditLogEntry[];
+  dashboardConfig: DashboardConfig;
+  portfolioItems: PortfolioItem[];
+  reviews: CustomerReview[];
   onAcceptOrder: (order: BookingOrder) => Promise<void>;
   onRejectOrder: (order: BookingOrder) => Promise<void>;
   onUpdateOrderStatus: (order: BookingOrder, status: ProjectStatus) => Promise<void>;
@@ -76,6 +86,11 @@ interface AdminDeskSectionProps {
   onSaveWebsitePackages: (next: WebsitePackage[]) => void;
   onSaveWebsiteFeaturePrice: (featureId: string, addonPrice: number) => void;
   onSaveMayaConfig: (next: MayaAdminConfig) => void;
+  onSaveDashboardConfig: (next: DashboardConfig) => void;
+  onAddPortfolioItem: (item: PortfolioItem) => void;
+  onDeletePortfolioItem: (itemId: string) => void;
+  onToggleApproveReview: (reviewId: string) => void;
+  onDeleteReview: (reviewId: string) => void;
   onAddService: (service: ServiceDefinition) => void;
   onUpdateService: (service: ServiceDefinition) => void;
   onDeleteService: (serviceId: string) => void;
@@ -93,16 +108,15 @@ type AdminTab =
   | 'orders'
   | 'payments'
   | 'services'
+  | 'dashboard_cms'
   | 'maya_ai'
   | 'coupons_faqs'
   | 'support'
   | 'audit';
 
 export function AdminDeskSection({
-  isVerifiedCloudAdmin,
-  userEmail,
-  authBusy,
-  onSignIn,
+  verifiedOwnerEmail,
+  onLockOwnDesk,
   orders,
   payments,
   services,
@@ -116,6 +130,9 @@ export function AdminDeskSection({
   tickets,
   callbacks,
   auditLogs,
+  dashboardConfig,
+  portfolioItems,
+  reviews,
   onAcceptOrder,
   onRejectOrder,
   onUpdateOrderStatus,
@@ -125,6 +142,11 @@ export function AdminDeskSection({
   onSaveWebsitePackages,
   onSaveWebsiteFeaturePrice,
   onSaveMayaConfig,
+  onSaveDashboardConfig,
+  onAddPortfolioItem,
+  onDeletePortfolioItem,
+  onToggleApproveReview,
+  onDeleteReview,
   onAddService,
   onUpdateService,
   onDeleteService,
@@ -148,6 +170,15 @@ export function AdminDeskSection({
   // Website Packages editor state
   const [webPkgDraft, setWebPkgDraft] = useState<WebsitePackage[]>(websitePackages);
   const [webPkgSavedToast, setWebPkgSavedToast] = useState(false);
+
+  // Home Dashboard CMS editor state
+  const [dashboardDraft, setDashboardDraft] = useState<DashboardConfig>(dashboardConfig);
+  const [dashboardSavedToast, setDashboardSavedToast] = useState(false);
+  const [pfTitle, setPfTitle] = useState('');
+  const [pfCategory, setPfCategory] = useState('Website Development');
+  const [pfLabel, setPfLabel] = useState<PortfolioItem['label']>('Concept Design');
+  const [pfDescription, setPfDescription] = useState('');
+  const [pfImageUrl, setPfImageUrl] = useState(HERO_IMAGE_PATH);
 
   // Maya AI Admin settings state
   const [mayaDraft, setMayaDraft] = useState<MayaAdminConfig>(mayaConfig);
@@ -229,9 +260,7 @@ export function AdminDeskSection({
     return (
       p.orderCode.toLowerCase().includes(q) ||
       p.customerName.toLowerCase().includes(q) ||
-      p.referenceNumber.toLowerCase().includes(q) ||
-      (p.razorpayPaymentId ?? '').toLowerCase().includes(q) ||
-      (p.razorpayOrderId ?? '').toLowerCase().includes(q)
+      p.referenceNumber.toLowerCase().includes(q)
     );
   });
 
@@ -310,6 +339,7 @@ export function AdminDeskSection({
     { id: 'orders', label: `Orders (${orders.length})`, icon: ClipboardCheck },
     { id: 'payments', label: `Payments (${payments.length})`, icon: CreditCard },
     { id: 'services', label: `Services & Pricing (${services.length})`, icon: Sliders },
+    { id: 'dashboard_cms', label: 'Dashboard & CMS', icon: LayoutTemplate },
     { id: 'maya_ai', label: `Maya AI Settings (${mayaLogs.length})`, icon: Bot },
     { id: 'coupons_faqs', label: 'Coupons & FAQs', icon: Tag },
     { id: 'support', label: `Support (${tickets.length + callbacks.length})`, icon: HelpCircle },
@@ -328,49 +358,32 @@ export function AdminDeskSection({
             Operations, Verification &amp; Catalog Control
           </h1>
           <p className="text-sm text-slate-600 max-w-2xl">
-            Accept order requests to trigger customer confirmation, verify Razorpay / UPI QR (
-            {BRAND_CONTACT.upiId}) / Cash payments, edit dynamic pricing, and audit every change.
+            Manage order workflows, verify Online UPI QR / UPI Number ({BRAND_CONTACT.upiNumber} ·{' '}
+            {BRAND_CONTACT.upiId}) &amp; Bikaner Cash payments, customize the Home Dashboard CMS,
+            and edit dynamic pricing.
           </p>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
-          {isVerifiedCloudAdmin ? (
-            <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
-              <div>
-                <p className="font-bold">Verified Cloud Admin</p>
-                <p className="text-[11px] text-emerald-800">{userEmail}</p>
-              </div>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+            <div>
+              <p className="font-bold">2FA Verified Owner</p>
+              <p className="text-[11px] font-mono text-emerald-800">{verifiedOwnerEmail}</p>
             </div>
-          ) : (
-            <button
-              type="button"
-              onClick={onSignIn}
-              disabled={authBusy}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>
-                {userEmail
-                  ? `Signed in (${userEmail}) · Local Sandbox`
-                  : 'Sign In as FIXBYTE Admin'}
-              </span>
-            </button>
-          )}
+          </div>
+
+          <button
+            type="button"
+            data-testid="own-lock-btn"
+            onClick={() => void onLockOwnDesk()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Lock &amp; Sign Out</span>
+          </button>
         </div>
       </div>
-
-      {!isVerifiedCloudAdmin && (
-        <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 text-xs text-blue-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <span>
-            <strong>Interactive Admin Preview Mode:</strong> Firestore cloud mutations strictly
-            require verified admin authentication ({BRAND_CONTACT.email} or an{' '}
-            <code className="font-mono">/admins/&#123;uid&#125;</code> record). You can test all
-            Admin workflows right now on session data—accepting an order triggers the full-screen
-            green ORDER CONFIRMED popup.
-          </span>
-        </div>
-      )}
 
       {/* Tab Navigation */}
       <div className="overflow-x-auto pb-1">
@@ -412,7 +425,7 @@ export function AdminDeskSection({
               <p className="mt-1 text-2xl font-extrabold font-mono text-emerald-700 tabular-nums">
                 {formatINR(verifiedRevenue)}
               </p>
-              <p className="mt-1 text-xs text-slate-600">Only verified Razorpay/UPI/Cash records</p>
+              <p className="mt-1 text-xs text-slate-600">Only verified Online UPI &amp; Cash records</p>
             </div>
             <div className="bg-white border border-slate-200 rounded-xl p-5">
               <p className="text-xs text-slate-500">Pending Order Review</p>
@@ -513,6 +526,15 @@ export function AdminDeskSection({
                       {order.projectName}
                     </h2>
                     <p className="text-xs text-slate-600 max-w-2xl">{order.requirements}</p>
+                    {(order.address || order.pincode) && (
+                      <p className="text-xs text-slate-500 flex items-center gap-1.5 pt-1">
+                        <MapPin className="w-3.5 h-3.5 text-blue-700 shrink-0" aria-hidden="true" />
+                        <span>
+                          {order.address}
+                          {order.pincode ? ` · PIN ${order.pincode}` : ''}
+                        </span>
+                      </p>
+                    )}
                   </div>
 
                   <div className="lg:text-right shrink-0 space-y-1">
@@ -639,18 +661,18 @@ export function AdminDeskSection({
           <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                Payment Verification Ledger (Razorpay / UPI QR / Cash)
+                Payment Verification Ledger (Online UPI / Bikaner Cash)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Static UPI QR ({BRAND_CONTACT.upiId}) and Cash payments require manual Admin
-                verification.
+                Online UPI ({BRAND_CONTACT.upiId} / {BRAND_CONTACT.upiNumber}) and Bikaner Cash
+                payments require manual Admin verification.
               </p>
             </div>
             <input
               type="search"
               value={paymentSearch}
               onChange={(e) => setPaymentSearch(e.target.value)}
-              placeholder="Search Order ID, UTR, Razorpay ID..."
+              placeholder="Search Order ID, Customer, UTR..."
               className="h-9 px-3 rounded-lg border border-slate-300 text-xs text-slate-900 w-full sm:w-64"
             />
           </div>
@@ -662,7 +684,7 @@ export function AdminDeskSection({
                   <th className="py-3 px-4 whitespace-nowrap">Payment / Order</th>
                   <th className="py-3 px-4 whitespace-nowrap">Customer</th>
                   <th className="py-3 px-4 whitespace-nowrap">Method</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Ref / Razorpay ID</th>
+                  <th className="py-3 px-4 whitespace-nowrap">UTR / Receipt Ref</th>
                   <th className="py-3 px-4 text-right whitespace-nowrap">Amount</th>
                   <th className="py-3 px-4 whitespace-nowrap">Status</th>
                   <th className="py-3 px-4 text-right whitespace-nowrap">Action</th>
@@ -688,9 +710,6 @@ export function AdminDeskSection({
                       </td>
                       <td className="py-3.5 px-4 font-mono">
                         <p className="text-slate-900">{pay.referenceNumber}</p>
-                        {pay.razorpayOrderId && (
-                          <p className="text-[10px] text-slate-500">Order: {pay.razorpayOrderId}</p>
-                        )}
                         {pay.screenshotLabel && (
                           <p className="text-[10px] text-blue-700">Proof: {pay.screenshotLabel}</p>
                         )}
@@ -724,7 +743,7 @@ export function AdminDeskSection({
                                     linkedOrder,
                                     pay,
                                     'verified',
-                                    `Manually verified by Admin (${userEmail || 'Admin Desk'}).`,
+                                    `Manually verified by Owner Admin (${verifiedOwnerEmail}).`,
                                   );
                                 } finally {
                                   setBusyId(null);
@@ -1101,6 +1120,334 @@ export function AdminDeskSection({
         </div>
       )}
 
+      {/* TAB: HOME DASHBOARD & CMS CONTROL */}
+      {activeTab === 'dashboard_cms' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Hero Text, Banner & Section Visibility */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSaveDashboardConfig(dashboardDraft);
+              setDashboardSavedToast(true);
+              setTimeout(() => setDashboardSavedToast(false), 2500);
+            }}
+            className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
+          >
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Customer Home Dashboard Content &amp; Sections
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Edit hero messaging, optional announcement banner, and show/hide individual
+                dashboard sections. Prices remain strictly hidden on the Home Dashboard.
+              </p>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <label className="block space-y-1">
+                <span className="font-semibold text-slate-800">Hero Headline</span>
+                <input
+                  type="text"
+                  value={dashboardDraft.heroHeadline}
+                  onChange={(e) =>
+                    setDashboardDraft((d) => ({ ...d, heroHeadline: e.target.value }))
+                  }
+                  className="w-full h-9 px-3 rounded-lg border border-slate-300 text-slate-900"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="font-semibold text-slate-800">Hero Supporting Text</span>
+                <textarea
+                  rows={2}
+                  value={dashboardDraft.heroSubtext}
+                  onChange={(e) =>
+                    setDashboardDraft((d) => ({ ...d, heroSubtext: e.target.value }))
+                  }
+                  className="w-full p-2.5 rounded-lg border border-slate-300 text-slate-900"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-800">Brand Positioning</span>
+                  <input
+                    type="text"
+                    value={dashboardDraft.brandPositioning}
+                    onChange={(e) =>
+                      setDashboardDraft((d) => ({ ...d, brandPositioning: e.target.value }))
+                    }
+                    className="w-full h-9 px-3 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-800">Brand Message</span>
+                  <input
+                    type="text"
+                    value={dashboardDraft.brandMessage}
+                    onChange={(e) =>
+                      setDashboardDraft((d) => ({ ...d, brandMessage: e.target.value }))
+                    }
+                    className="w-full h-9 px-3 rounded-lg border border-slate-300 text-slate-900"
+                  />
+                </label>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                <label className="flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={dashboardDraft.showBanner}
+                    onChange={(e) =>
+                      setDashboardDraft((d) => ({ ...d, showBanner: e.target.checked }))
+                    }
+                    className="rounded border-slate-300 text-blue-700"
+                  />
+                  <span>Show Top Announcement Banner on Home Dashboard</span>
+                </label>
+                <input
+                  type="text"
+                  value={dashboardDraft.bannerText}
+                  onChange={(e) => setDashboardDraft((d) => ({ ...d, bannerText: e.target.value }))}
+                  placeholder="Optional announcement banner text (no prices)..."
+                  className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white text-slate-900"
+                />
+              </div>
+
+              <div className="pt-2 space-y-2">
+                <p className="font-semibold text-slate-900">Show / Hide Dashboard Sections</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {(
+                    [
+                      { key: 'trust', label: 'Why Choose FIXBYTE INDIA?' },
+                      { key: 'services', label: 'Our Services (Zero-Price)' },
+                      { key: 'howWeWork', label: 'How We Work (4 Steps)' },
+                      { key: 'portfolio', label: 'Our Work & Showcase' },
+                      { key: 'customerExperience', label: 'Your Project. Your Control.' },
+                      { key: 'mayaSupport', label: 'Meet Maya Support Hub' },
+                      { key: 'reviews', label: 'Customer Reviews' },
+                      { key: 'contactFooter', label: 'Contact & Trust CTA' },
+                    ] as const
+                  ).map((sec) => (
+                    <label
+                      key={sec.key}
+                      className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 bg-white cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={dashboardDraft.sections[sec.key]}
+                        onChange={(e) =>
+                          setDashboardDraft((d) => ({
+                            ...d,
+                            sections: { ...d.sections, [sec.key]: e.target.checked },
+                          }))
+                        }
+                        className="rounded border-slate-300 text-blue-700"
+                      />
+                      <span className="font-medium text-slate-800">{sec.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              data-testid="save-dashboard-cms-btn"
+              className="w-full py-2.5 px-4 rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 cursor-pointer"
+            >
+              Save Home Dashboard Settings
+            </button>
+
+            {dashboardSavedToast && (
+              <p className="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
+                <Check className="w-4 h-4" aria-hidden="true" />
+                <span>Home Dashboard copy and section visibility updated live.</span>
+              </p>
+            )}
+          </form>
+
+          {/* Right Column: Portfolio Showcase Manager + Genuine Reviews Moderation */}
+          <div className="lg:col-span-6 space-y-6">
+            {/* Portfolio Manager */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Portfolio Showcase ({portfolioItems.length})
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Every showcase item must be honestly labeled as Concept Design, Demo Project, or
+                  Approved Client Work.
+                </p>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!pfTitle.trim() || !pfDescription.trim()) return;
+                  onAddPortfolioItem({
+                    id: `pf_${Date.now().toString(36)}`,
+                    title: pfTitle.trim(),
+                    category: pfCategory.trim() || 'Website Development',
+                    label: pfLabel,
+                    description: pfDescription.trim(),
+                    imageUrl: pfImageUrl,
+                    highlights: [
+                      `${pfLabel} published via FIXBYTE INDIA Admin Desk`,
+                      'Responsive modern layout & organized workflow',
+                    ],
+                    featured: true,
+                  });
+                  setPfTitle('');
+                  setPfDescription('');
+                }}
+                className="space-y-2.5 text-xs p-3.5 rounded-xl bg-slate-50 border border-slate-200"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={pfTitle}
+                    onChange={(e) => setPfTitle(e.target.value)}
+                    placeholder="Showcase Title"
+                    className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-slate-900"
+                  />
+                  <input
+                    type="text"
+                    value={pfCategory}
+                    onChange={(e) => setPfCategory(e.target.value)}
+                    placeholder="Category (e.g., Android App)"
+                    className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-slate-900"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    value={pfLabel}
+                    onChange={(e) => setPfLabel(e.target.value as PortfolioItem['label'])}
+                    className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-900"
+                  >
+                    <option value="Concept Design">Concept Design</option>
+                    <option value="Demo Project">Demo Project</option>
+                    <option value="Approved Client Work">Approved Client Work</option>
+                  </select>
+                  <select
+                    value={pfImageUrl}
+                    onChange={(e) => setPfImageUrl(e.target.value)}
+                    className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-900"
+                  >
+                    <option value={HERO_IMAGE_PATH}>Studio Workspace Visual</option>
+                    <option value={ANDROID_IMAGE_PATH}>Android App Visual</option>
+                    <option value={SOFTWARE_IMAGE_PATH}>Business Software Visual</option>
+                  </select>
+                </div>
+                <textarea
+                  rows={2}
+                  value={pfDescription}
+                  onChange={(e) => setPfDescription(e.target.value)}
+                  placeholder="Short honest description of this concept or approved showcase..."
+                  className="w-full p-2.5 rounded-lg border border-slate-300 bg-white text-slate-900"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Add Portfolio Item</span>
+                </button>
+              </form>
+
+              <ul className="divide-y divide-slate-100">
+                {portfolioItems.map((item) => (
+                  <li key={item.id} className="py-3 flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <img
+                        src={item.imageUrl}
+                        alt={item.title}
+                        className="w-12 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 truncate">{item.title}</p>
+                        <p className="text-[11px] text-blue-700 font-semibold">
+                          {item.label} · {item.category}
+                        </p>
+                        <p className="text-[11px] text-slate-600 line-clamp-1">{item.description}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onDeletePortfolioItem(item.id)}
+                      aria-label={`Delete portfolio item ${item.title}`}
+                      className="p-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            {/* Genuine Reviews Moderation */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Star className="w-4 h-4 text-amber-500" aria-hidden="true" />
+                  <span>Genuine Customer Reviews ({reviews.length})</span>
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Only Admin-approved customer reviews appear publicly on the Home Dashboard.
+                </p>
+              </div>
+
+              {reviews.length === 0 ? (
+                <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+                  No customer reviews submitted yet. The Home Dashboard honestly displays the
+                  first-reviewer message until genuine feedback is submitted and approved here.
+                </div>
+              ) : (
+                <ul className="divide-y divide-slate-100">
+                  {reviews.map((rev) => (
+                    <li key={rev.id} className="py-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-slate-900">
+                          {rev.customerName} · {rev.rating}/5 ★ ({rev.serviceName})
+                        </p>
+                        <span
+                          className={`text-[11px] font-semibold ${
+                            rev.approved ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {rev.approved ? 'Published' : 'Pending Approval'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600">“{rev.comment}”</p>
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => onToggleApproveReview(rev.id)}
+                          className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                            rev.approved
+                              ? 'border border-slate-300 text-slate-700 hover:bg-slate-50'
+                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                          }`}
+                        >
+                          {rev.approved ? 'Hide from Dashboard' : 'Approve & Publish'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteReview(rev.id)}
+                          className="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-600 text-xs font-semibold hover:bg-rose-50 cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* TAB: MAYA AI SETTINGS & CONVERSATION LOGS */}
       {activeTab === 'maya_ai' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -1156,8 +1503,9 @@ export function AdminDeskSection({
                   }
                   className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-900"
                 >
+                  <option value="auto">Auto (OpenAI / Gemini Failover)</option>
                   <option value="openai">OpenAI (Primary)</option>
-                  <option value="gemini">Gemini Fallback</option>
+                  <option value="gemini">Gemini (Primary)</option>
                 </select>
               </label>
 

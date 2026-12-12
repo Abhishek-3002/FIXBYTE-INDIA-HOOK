@@ -106,6 +106,9 @@ export function buildOrderWhatsAppUrl(order: BookingOrder): string {
       : `Estimated Price: ${formatINR(order.estimatedTotal)}`,
     functionLabels ? `Functions (${order.selectedFunctions.length}): ${functionLabels}` : '',
     `Payment Mode: ${PAYMENT_METHOD_DETAILS[order.paymentMethod].shortLabel}`,
+    order.address || order.pincode
+      ? `Location: ${[order.address, order.pincode].filter(Boolean).join(' - ')}`
+      : '',
     order.paymentReference ? `Submitted Reference: ${order.paymentReference}` : '',
     `Customer: ${order.customerName} (${order.mobile})`,
   ].filter(Boolean);

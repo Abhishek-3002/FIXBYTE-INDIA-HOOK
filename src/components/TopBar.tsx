@@ -1,11 +1,11 @@
 import {
   Bell,
-  Calculator,
   ClipboardList,
-  CreditCard,
   Headphones,
-  MessageSquareText,
-  Send,
+  Home,
+  LayoutGrid,
+  LogIn,
+  UserCircle2,
 } from 'lucide-react';
 import type { AppSection } from '../types/fixbyte.ts';
 
@@ -13,38 +13,55 @@ interface TopBarProps {
   activeSection: AppSection;
   onNavigate: (section: AppSection) => void;
   unreadNotifications: number;
+  userEmail: string | null;
+  userDisplayName: string | null;
+  activeOrdersCount: number;
+  onOpenAccount: () => void;
 }
 
 const DESKTOP_NAV: { id: AppSection; label: string }[] = [
-  { id: 'home', label: 'Services' },
-  { id: 'book', label: 'Book' },
-  { id: 'orders', label: 'My Orders' },
+  { id: 'dashboard', label: 'Home' },
+  { id: 'services', label: 'Services' },
+  { id: 'orders', label: 'My Projects' },
   { id: 'payments', label: 'Payments' },
+  { id: 'maya', label: 'Maya Help' },
   { id: 'support', label: 'Support' },
-  { id: 'admin', label: 'Admin Desk' },
 ];
 
-export function TopBar({ activeSection, onNavigate, unreadNotifications }: TopBarProps) {
+export function TopBar({
+  activeSection,
+  onNavigate,
+  unreadNotifications,
+  userEmail,
+  userDisplayName,
+  activeOrdersCount,
+  onOpenAccount,
+}: TopBarProps) {
+  const shortName =
+    (userDisplayName?.trim().split(/\s+/)[0] || userEmail?.split('@')[0] || 'Profile').slice(0, 14);
+
   return (
     <>
       <header className="sticky top-0 z-40 h-14 md:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-6">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sm:gap-6">
           {/* Zone 1: Single-element brand wordmark */}
           <button
             type="button"
-            onClick={() => onNavigate('home')}
+            onClick={() => onNavigate('dashboard')}
             className="text-lg md:text-xl font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-600 cursor-pointer"
           >
             FIXBYTE <span className="text-blue-700">INDIA</span>
           </button>
 
-          {/* Zone 2: Clean single-line text navigation links */}
+          {/* Zone 2: Clean single-line customer navigation links (NO Admin Desk) */}
           <nav
             aria-label="Primary navigation"
             className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600"
           >
             {DESKTOP_NAV.map((item) => {
-              const isActive = activeSection === item.id;
+              const isActive =
+                activeSection === item.id ||
+                (item.id === 'services' && activeSection === 'book');
               return (
                 <button
                   key={item.id}
@@ -74,41 +91,55 @@ export function TopBar({ activeSection, onNavigate, unreadNotifications }: TopBa
             })}
           </nav>
 
-          {/* Zone 3: Single primary action button */}
+          {/* Zone 3: Top-Right Customer Login / Register & Profile / Order Status Hub */}
           <div className="flex items-center shrink-0">
             <button
               type="button"
-              onClick={() => onNavigate('maya')}
-              aria-current={activeSection === 'maya' ? 'page' : undefined}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
-                activeSection === 'maya'
-                  ? 'bg-slate-900 text-white'
+              data-testid="topbar-account-btn"
+              onClick={onOpenAccount}
+              className={`inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+                userEmail
+                  ? 'bg-slate-900 text-white hover:bg-slate-800'
                   : 'bg-blue-700 text-white hover:bg-blue-800'
               }`}
             >
-              <MessageSquareText className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Maya Help</span>
+              {userEmail ? (
+                <>
+                  <UserCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{shortName}</span>
+                  {activeOrdersCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-blue-600 text-[10px] font-mono font-bold tabular-nums">
+                      {activeOrdersCount}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <>
+                  <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Login / Register</span>
+                </>
+              )}
             </button>
           </div>
         </div>
       </header>
 
-      {/* Mobile Bottom Navigation Bar (56px height; total sticky <= 112px / 13.2% of 844px) */}
+      {/* Mobile Bottom Navigation Bar (56px height; 5 customer-only tabs: Home, Services, My Projects, Support, Account) */}
       <nav
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 items-center"
       >
         {(
           [
-            { id: 'home', label: 'Pricing', icon: Calculator },
-            { id: 'book', label: 'Book', icon: Send },
-            { id: 'orders', label: 'Orders', icon: ClipboardList },
-            { id: 'payments', label: 'Payments', icon: CreditCard },
+            { id: 'dashboard', label: 'Home', icon: Home },
+            { id: 'services', label: 'Services', icon: LayoutGrid },
+            { id: 'orders', label: 'My Projects', icon: ClipboardList },
             { id: 'support', label: 'Support', icon: unreadNotifications > 0 ? Bell : Headphones },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
-          const isActive = activeSection === tab.id;
+          const isActive =
+            activeSection === tab.id || (tab.id === 'services' && activeSection === 'book');
           return (
             <button
               key={tab.id}
@@ -132,6 +163,15 @@ export function TopBar({ activeSection, onNavigate, unreadNotifications }: TopBa
             </button>
           );
         })}
+
+        <button
+          type="button"
+          onClick={onOpenAccount}
+          className="flex flex-col items-center justify-center h-full min-h-[44px] gap-0.5 text-slate-500 hover:text-blue-700 transition-colors cursor-pointer"
+        >
+          <UserCircle2 className="w-5 h-5" aria-hidden="true" />
+          <span className="text-[11px] leading-none whitespace-nowrap">Account</span>
+        </button>
       </nav>
     </>
   );

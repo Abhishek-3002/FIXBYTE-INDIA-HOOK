@@ -12,7 +12,7 @@ export type AdditionalServiceId =
 
 export type ServiceId = CoreServiceId | AdditionalServiceId | string;
 
-export type PaymentMethod = 'razorpay' | 'upi' | 'cash';
+export type PaymentMethod = 'upi' | 'cash';
 
 export type PaymentStatus =
   | 'pending_verification'
@@ -36,13 +36,14 @@ export type ProjectStatus =
   | 'refunded';
 
 export type AppSection =
-  | 'home'
+  | 'dashboard'
+  | 'services'
   | 'book'
   | 'orders'
   | 'payments'
   | 'maya'
   | 'support'
-  | 'admin';
+  | 'own';
 
 export interface PricingConfig {
   softwareBasePrice: number;
@@ -141,12 +142,12 @@ export interface BookingOrder {
   isCustomQuote: boolean;
   customerName: string;
   mobile: string;
+  address?: string;
+  pincode?: string;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
   projectStatus: ProjectStatus;
   paymentReference: string;
-  razorpayOrderId?: string;
-  razorpayPaymentId?: string;
   screenshotLabel?: string;
   revisions?: RevisionRequest[];
   adminAcceptedAt?: string;
@@ -165,8 +166,6 @@ export interface PaymentRecord {
   amount: number;
   paymentMethod: PaymentMethod;
   referenceNumber: string;
-  razorpayOrderId?: string;
-  razorpayPaymentId?: string;
   screenshotLabel?: string;
   status: PaymentStatus;
   notes: string;
@@ -218,7 +217,38 @@ export interface CustomerReview {
   serviceName: string;
   rating: number;
   comment: string;
+  approved: boolean;
   createdAt: string;
+}
+
+export interface PortfolioItem {
+  id: string;
+  title: string;
+  category: string;
+  description: string;
+  label: 'Concept Design' | 'Demo Project' | 'Approved Client Work';
+  imageUrl: string;
+  highlights: string[];
+  featured: boolean;
+}
+
+export interface DashboardConfig {
+  brandPositioning: string;
+  brandMessage: string;
+  heroHeadline: string;
+  heroSubtext: string;
+  bannerText: string;
+  showBanner: boolean;
+  sections: {
+    trust: boolean;
+    services: boolean;
+    howWeWork: boolean;
+    portfolio: boolean;
+    customerExperience: boolean;
+    mayaSupport: boolean;
+    reviews: boolean;
+    contactFooter: boolean;
+  };
 }
 
 export interface AuditLogEntry {
@@ -240,7 +270,7 @@ export interface MayaMessage {
 }
 
 export interface MayaAdminConfig {
-  provider: 'openai' | 'gemini';
+  provider: 'auto' | 'openai' | 'gemini';
   model: string;
   dailyLimitPerUser: number;
   customInstructions: string;

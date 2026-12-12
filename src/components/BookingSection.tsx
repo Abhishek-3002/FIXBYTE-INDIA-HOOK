@@ -2,10 +2,12 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  CheckCircle2,
   Clock,
   ExternalLink,
   Globe,
   Info,
+  MapPin,
   Phone,
   ShieldCheck,
 } from 'lucide-react';
@@ -27,7 +29,12 @@ import type {
   ServiceId,
 } from '../types/fixbyte.ts';
 import { calculateQuotation, formatINR } from '../utils/pricing.ts';
-import { validateBookingInput, type ValidationErrors } from '../utils/validation.ts';
+import {
+  checkBikanerCashEligibility,
+  normalizeIndianPincode,
+  validateBookingInput,
+  type ValidationErrors,
+} from '../utils/validation.ts';
 import { buildOrderWhatsAppUrl, buildQuotationWhatsAppUrl } from '../utils/whatsapp.ts';
 import { UpiQrCard } from './UpiQrCard.tsx';
 
@@ -62,6 +69,8 @@ interface BookingSectionProps {
     separateQuoteAddons: string[];
     customerName: string;
     mobile: string;
+    address: string;
+    pincode: string;
     paymentMethod: PaymentMethod;
     couponCode: string;
     websiteOverrideEstimate?: WebsiteEstimateBreakdown;
@@ -93,6 +102,8 @@ export function BookingSection({
   const [requirements, setRequirements] = useState('');
   const [customerName, setCustomerName] = useState(defaultCustomerName);
   const [mobile, setMobile] = useState(defaultMobile);
+  const [address, setAddress] = useState('');
+  const [pincode, setPincode] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('upi');
   const [couponInput, setCouponInput] = useState(appliedCouponCode);
   const [errors, setErrors] = useState<ValidationErrors>({});
@@ -104,6 +115,16 @@ export function BookingSection({
   const service = getServiceById(serviceId, enabledServices) ?? enabledServices[0];
   const activeWebsiteSelection =
     service.id === 'business_website' && websitePreselection ? websitePreselection : null;
+
+  const cashEligibility = checkBikanerCashEligibility(address, pincode);
+  const cashSelectable = cashEligibility.hasCompletePincode && cashEligibility.eligible;
+
+  // Automatically switch to Online UPI whenever location/pincode is NOT eligible for Bikaner Cash
+  useEffect(() => {
+    if (!cashSelectable && paymentMethod === 'cash') {
+      setPaymentMethod('upi');
+    }
+  }, [cashSelectable, paymentMethod]);
 
   useEffect(() => {
     if (!activeWebsiteSelection) return;
@@ -142,6 +163,12 @@ export function BookingSection({
   });
   const paymentGuide = PAYMENT_METHOD_DETAILS[paymentMethod];
 
+  const liveEstimatedAmount = activeWebsiteSelection
+    ? activeWebsiteSelection.estimate.estimatedTotal
+    : quotation.isCustomQuote
+      ? 0
+      : quotation.estimatedTotal;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError('');
@@ -154,6 +181,8 @@ export function BookingSection({
         selectedFunctions: service.supportsFunctionCalculator ? selectedFunctionIds : [],
         customerName,
         mobile,
+        address,
+        pincode,
         paymentMethod,
       },
       service.supportsFunctionCalculator,
@@ -175,6 +204,8 @@ export function BookingSection({
         separateQuoteAddons: separateQuoteAddonIds,
         customerName: customerName.trim(),
         mobile: validation.normalizedMobile ?? mobile.trim(),
+        address: address.trim(),
+        pincode: validation.normalizedPincode ?? normalizeIndianPincode(pincode),
         paymentMethod,
         couponCode: activeCoupon?.code ?? '',
         websiteOverrideEstimate: activeWebsiteSelection?.estimate,
@@ -196,24 +227,23 @@ export function BookingSection({
       <section className="py-8 max-w-3xl mx-auto">
         <div
           data-testid="order-request-received-card"
-          className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6"
+          className="bg-white border border-emerald-200 rounded-2xl p-6 sm:p-8 space-y-6"
         >
           <div className="flex items-start gap-4">
-            <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
-              <Clock className="w-6 h-6" aria-hidden="true" />
+            <div className="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-6 h-6" aria-hidden="true" />
             </div>
             <div className="space-y-1">
-              <p className="text-xs font-mono font-semibold text-blue-700">
-                Order ID: {createdOrder.orderCode} · Status: Request Received
+              <p className="text-xs font-mono font-semibold text-emerald-700">
+                Order ID: {createdOrder.orderCode} · Status: Order Received
               </p>
               <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
-                ORDER REQUEST RECEIVED
+                ORDER SUBMITTED SUCCESSFULLY
               </h1>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Your project request has been logged with FIXBYTE INDIA. Your order is{' '}
-                <strong className="text-slate-900">not confirmed yet</strong>—you will receive the
-                full-screen green <strong className="text-emerald-700">ORDER CONFIRMED</strong>{' '}
-                notice once our Admin reviews and accepts your request.
+                Your project request has been logged with FIXBYTE INDIA. Track live updates inside{' '}
+                <strong className="text-slate-900">My Projects</strong> or message our team directly
+                on WhatsApp.
               </p>
             </div>
           </div>
@@ -236,15 +266,23 @@ export function BookingSection({
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-slate-500">Payment Mode &amp; Verification</dt>
+              <dt className="text-xs text-slate-500">Payment Mode &amp; Status</dt>
               <dd className="font-semibold text-slate-900 mt-0.5">
                 {PAYMENT_METHOD_DETAILS[createdOrder.paymentMethod].shortLabel} · Pending
                 Verification
               </dd>
             </div>
+            {(createdOrder.address || createdOrder.pincode) && (
+              <div className="sm:col-span-2">
+                <dt className="text-xs text-slate-500">Customer Location</dt>
+                <dd className="font-medium text-slate-900 mt-0.5">
+                  {[createdOrder.address, createdOrder.pincode].filter(Boolean).join(' — ')}
+                </dd>
+              </div>
+            )}
           </dl>
 
-          <UpiQrCard order={createdOrder} compact />
+          {createdOrder.paymentMethod === 'upi' && <UpiQrCard order={createdOrder} compact />}
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <a
@@ -261,7 +299,7 @@ export function BookingSection({
               onClick={onViewOrders}
               className="px-5 py-3 rounded-xl border border-slate-300 bg-white text-slate-800 text-sm font-semibold hover:border-blue-400 hover:text-blue-700 transition-colors whitespace-nowrap cursor-pointer"
             >
-              Track in My Orders
+              Track in My Projects
             </button>
             <button
               type="button"
@@ -287,8 +325,8 @@ export function BookingSection({
           Submit a Service Order Request
         </h1>
         <p className="text-sm sm:text-base text-slate-600">
-          Choose from all {enabledServices.length} FIXBYTE INDIA services, review your indicative
-          Indian Rupee estimate, and submit your request for Admin review.
+          Choose your FIXBYTE INDIA service, enter your address &amp; pincode to check Cash
+          availability (Bikaner only) or pay online via UPI QR / UPI Number, and place your order.
         </p>
       </div>
 
@@ -473,7 +511,7 @@ export function BookingSection({
             </div>
           )}
 
-          {/* Separate Quotation Add-ons */}
+          {/* Optional Complex Integrations */}
           <div className="space-y-2.5 pt-2 border-t border-slate-100">
             <span className="block text-sm font-semibold text-slate-900">
               Optional Complex Integrations (Quoted Separately)
@@ -502,70 +540,216 @@ export function BookingSection({
             </div>
           </div>
 
-          {/* 5. Payment Option */}
+          {/* 5. Customer Location (Address & 6-Digit Pincode — Determines Bikaner Cash Availability) */}
           <div className="space-y-3 pt-2 border-t border-slate-100">
-            <span className="block text-sm font-semibold text-slate-900">
-              5. Preferred Payment Option
-            </span>
-            <div
-              role="radiogroup"
-              aria-label="Preferred Payment Option"
-              className="grid grid-cols-1 sm:grid-cols-3 gap-3"
-            >
-              {(['razorpay', 'upi', 'cash'] as PaymentMethod[]).map((mode) => {
-                const selected = paymentMethod === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => setPaymentMethod(mode)}
-                    className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                      selected
-                        ? 'border-blue-600 bg-blue-50/70 text-blue-900'
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                    }`}
-                  >
-                    <span className="block text-sm font-bold">
-                      {PAYMENT_METHOD_DETAILS[mode].shortLabel}
-                    </span>
-                    <span className="block text-[11px] text-slate-600 mt-0.5">
-                      {mode === 'razorpay'
-                        ? 'Cards / UPI / NetBanking'
-                        : mode === 'upi'
-                          ? BRAND_CONTACT.upiId
-                          : 'Office / Authorized Staff'}
-                    </span>
-                  </button>
-                );
-              })}
+            <div className="flex items-center gap-2">
+              <MapPin className="w-4 h-4 text-blue-700 shrink-0" aria-hidden="true" />
+              <span className="text-sm font-semibold text-slate-900">
+                5. Your Address &amp; Pincode (Checks Cash Availability)
+              </span>
             </div>
 
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                <ShieldCheck className="w-4 h-4 text-blue-700 shrink-0" aria-hidden="true" />
-                <span>{paymentGuide.label}</span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2 space-y-1.5">
+                <label
+                  htmlFor="booking-address"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Full Address / City
+                </label>
+                <input
+                  id="booking-address"
+                  data-testid="booking-address-input"
+                  type="text"
+                  maxLength={300}
+                  value={address}
+                  onChange={(e) => {
+                    setAddress(e.target.value);
+                    if (errors.address) setErrors((prev) => ({ ...prev, address: undefined }));
+                  }}
+                  placeholder="e.g., Station Road, Bikaner, Rajasthan"
+                  aria-invalid={Boolean(errors.address)}
+                  className={`w-full h-11 px-3.5 rounded-xl border bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 ${
+                    errors.address
+                      ? 'border-rose-500 focus:ring-rose-100'
+                      : 'border-slate-300 focus:border-blue-600 focus:ring-blue-100'
+                  }`}
+                />
+                {errors.address && (
+                  <p className="text-xs text-rose-600 font-medium">{errors.address}</p>
+                )}
               </div>
-              <ul className="space-y-1 text-xs text-slate-600 list-disc pl-4">
-                {paymentGuide.instructions.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
-              <p className="text-xs font-medium text-amber-800 pt-1">
-                {paymentGuide.verificationNote}
-              </p>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="booking-pincode"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  6-Digit Pincode
+                </label>
+                <input
+                  id="booking-pincode"
+                  data-testid="booking-pincode-input"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pincode}
+                  onChange={(e) => {
+                    const cleaned = normalizeIndianPincode(e.target.value);
+                    setPincode(cleaned);
+                    if (errors.pincode || errors.paymentMethod) {
+                      setErrors((prev) => ({
+                        ...prev,
+                        pincode: undefined,
+                        paymentMethod: undefined,
+                      }));
+                    }
+                  }}
+                  placeholder="e.g., 334001"
+                  aria-invalid={Boolean(errors.pincode)}
+                  className={`w-full h-11 px-3.5 rounded-xl border bg-white text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 ${
+                    errors.pincode
+                      ? 'border-rose-500 focus:ring-rose-100'
+                      : 'border-slate-300 focus:border-blue-600 focus:ring-blue-100'
+                  }`}
+                />
+                {errors.pincode && (
+                  <p className="text-xs text-rose-600 font-medium">{errors.pincode}</p>
+                )}
+              </div>
+            </div>
+
+            {/* Live Location Eligibility Banner */}
+            <div
+              data-testid="bikaner-cash-status-banner"
+              className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+                cashSelectable
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : cashEligibility.hasCompletePincode
+                    ? 'bg-amber-50 border-amber-200 text-amber-950'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              {cashSelectable ? (
+                <CheckCircle2
+                  className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Info className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" aria-hidden="true" />
+              )}
+              <span>{cashEligibility.reason}</span>
             </div>
           </div>
 
-          {/* 6. Customer Details */}
+          {/* 6. Payment Method (Online UPI QR/Number vs Bikaner-Only Cash) */}
+          <div className="space-y-3 pt-2 border-t border-slate-100">
+            <span className="block text-sm font-semibold text-slate-900">
+              6. Select Payment Method
+            </span>
+            <div
+              role="radiogroup"
+              aria-label="Select Payment Method"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+            >
+              {/* Option A: Online UPI (Always Available) */}
+              <button
+                type="button"
+                role="radio"
+                data-testid="payment-option-upi"
+                aria-checked={paymentMethod === 'upi'}
+                onClick={() => {
+                  setPaymentMethod('upi');
+                  if (errors.paymentMethod) {
+                    setErrors((prev) => ({ ...prev, paymentMethod: undefined }));
+                  }
+                }}
+                className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+                  paymentMethod === 'upi'
+                    ? 'border-blue-600 bg-blue-50/70 text-blue-900'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                }`}
+              >
+                <span className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold">Online Payment (UPI)</span>
+                  <span className="text-[11px] font-semibold text-emerald-700">All India</span>
+                </span>
+                <span className="block text-[11px] text-slate-600 mt-1">
+                  UPI QR Code · {BRAND_CONTACT.upiId} · UPI No. {BRAND_CONTACT.upiNumber}
+                </span>
+              </button>
+
+              {/* Option B: Cash Payment (Bikaner 334xxx Only) */}
+              <button
+                type="button"
+                role="radio"
+                data-testid="payment-option-cash"
+                aria-checked={paymentMethod === 'cash'}
+                aria-disabled={!cashSelectable}
+                disabled={!cashSelectable}
+                onClick={() => {
+                  if (!cashSelectable) return;
+                  setPaymentMethod('cash');
+                  if (errors.paymentMethod) {
+                    setErrors((prev) => ({ ...prev, paymentMethod: undefined }));
+                  }
+                }}
+                className={`p-4 rounded-xl border text-left transition-colors ${
+                  !cashSelectable
+                    ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                    : paymentMethod === 'cash'
+                      ? 'border-emerald-600 bg-emerald-50/70 text-emerald-950 cursor-pointer'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 cursor-pointer'
+                }`}
+              >
+                <span className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold">Cash Payment</span>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      cashSelectable ? 'text-emerald-700' : 'text-rose-600'
+                    }`}
+                  >
+                    {cashSelectable ? 'Available (Bikaner)' : 'Bikaner Only (334xxx)'}
+                  </span>
+                </span>
+                <span className="block text-[11px] mt-1">
+                  {cashSelectable
+                    ? 'Pay in person at FIXBYTE INDIA Bikaner desk or authorized staff'
+                    : 'Not available outside Bikaner — please pay online via UPI'}
+                </span>
+              </button>
+            </div>
+
+            {errors.paymentMethod && (
+              <p className="text-xs text-rose-600 font-medium">{errors.paymentMethod}</p>
+            )}
+
+            {/* Show Official UPI QR Code + UPI Number immediately when Online UPI is selected */}
+            {paymentMethod === 'upi' ? (
+              <UpiQrCard amountInr={liveEstimatedAmount} orderCode="NEW-ORDER" compact />
+            ) : (
+              <div className="p-4 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-950">
+                  <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+                  <span>{paymentGuide.label}</span>
+                </div>
+                <ul className="space-y-1 text-xs text-emerald-900 list-disc pl-4">
+                  {paymentGuide.instructions.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          {/* 7. Customer Details */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
             <div className="space-y-1.5">
               <label
                 htmlFor="booking-customer-name"
                 className="block text-sm font-semibold text-slate-900"
               >
-                6. Your Full Name
+                7. Your Full Name
               </label>
               <input
                 id="booking-customer-name"
@@ -624,16 +808,17 @@ export function BookingSection({
           <div className="pt-2 space-y-3">
             <button
               type="submit"
+              data-testid="submit-order-btn"
               disabled={submitting}
               className="w-full py-3.5 px-5 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 disabled:opacity-60 transition-colors cursor-pointer"
             >
-              {submitting ? 'Submitting Order Request...' : 'Submit Order Request'}
+              {submitting ? 'Placing Order...' : 'Place Order Now'}
             </button>
 
             {!isSignedIn && (
               <p className="text-xs text-slate-500 text-center">
-                Submitting in session mode. Sign in with Google from My Orders to persist orders to
-                Firestore across devices.
+                Submitting in session mode. Sign in from the top-right Login / Register button to
+                sync your orders across devices.
               </p>
             )}
           </div>
@@ -761,7 +946,7 @@ export function BookingSection({
               <p className="text-sm font-bold text-slate-900">Custom Estimate Service</p>
               <p className="text-xs text-slate-600 leading-relaxed">
                 Submit your requirements and FIXBYTE INDIA will review and share an itemized INR
-                quotation before confirming your order.
+                quotation.
               </p>
             </div>
           )}
@@ -801,10 +986,10 @@ export function BookingSection({
           )}
 
           <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5 text-xs text-slate-600">
-            <Info className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" aria-hidden="true" />
+            <Clock className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
-              Estimates are indicative, not final quotations. Orders are confirmed only after
-              FIXBYTE INDIA Admin review &amp; acceptance.
+              Cash payment is available in Bikaner (334xxx) only. All other locations pay online via
+              UPI QR ({BRAND_CONTACT.upiId}) or UPI Number ({BRAND_CONTACT.upiNumber}).
             </span>
           </div>
 

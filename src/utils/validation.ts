@@ -7,6 +7,8 @@ export interface BookingInput {
   selectedFunctions: string[];
   customerName: string;
   mobile: string;
+  address: string;
+  pincode: string;
   paymentMethod: PaymentMethod;
 }
 
@@ -16,6 +18,8 @@ export interface ValidationErrors {
   selectedFunctions?: string;
   customerName?: string;
   mobile?: string;
+  address?: string;
+  pincode?: string;
   paymentMethod?: string;
 }
 
@@ -23,6 +27,14 @@ export interface ValidationResult<T = ValidationErrors> {
   valid: boolean;
   errors: T;
   normalizedMobile?: string;
+  normalizedPincode?: string;
+}
+
+export interface BikanerCashEligibility {
+  eligible: boolean;
+  hasCompletePincode: boolean;
+  normalizedPincode: string;
+  reason: string;
 }
 
 /**
@@ -45,6 +57,73 @@ export function normalizeIndianMobile(raw: string): string {
 export function isValidIndianMobile(raw: string): boolean {
   const normalized = normalizeIndianMobile(raw);
   return /^[6-9]\d{9}$/.test(normalized);
+}
+
+export function normalizeIndianPincode(raw: string): string {
+  return raw.replace(/\D/g, '').slice(0, 6);
+}
+
+export function isValidIndianPincode(raw: string): boolean {
+  const pin = normalizeIndianPincode(raw);
+  return /^[1-9]\d{5}$/.test(pin);
+}
+
+/**
+ * Cash payment is strictly available ONLY in Bikaner (Rajasthan district pincodes 334001–334999).
+ * Any valid 6-digit pincode outside 334xxx is strictly ineligible for Cash and must use Online UPI.
+ */
+export function checkBikanerCashEligibility(
+  address: string,
+  pincode: string,
+): BikanerCashEligibility {
+  const normalizedPincode = normalizeIndianPincode(pincode);
+  const hasCompletePincode = normalizedPincode.length === 6;
+
+  if (hasCompletePincode) {
+    if (/^334\d{3}$/.test(normalizedPincode)) {
+      return {
+        eligible: true,
+        hasCompletePincode: true,
+        normalizedPincode,
+        reason: `Bikaner location verified (${normalizedPincode}) — Cash Payment and Online UPI are both available.`,
+      };
+    }
+    return {
+      eligible: false,
+      hasCompletePincode: true,
+      normalizedPincode,
+      reason: `Cash payment is available only in Bikaner (334xxx, e.g., 334001). For pincode ${normalizedPincode}, Cash is not available — please pay online via UPI QR Code or UPI Number (8000540156 / 8000540156@YBL).`,
+    };
+  }
+
+  // While user is still typing address/pincode
+  if (normalizedPincode.length > 0 && !'334'.startsWith(normalizedPincode.slice(0, 3))) {
+    return {
+      eligible: false,
+      hasCompletePincode: false,
+      normalizedPincode,
+      reason:
+        'Cash payment is available only in Bikaner (pincodes starting with 334, e.g. 334001). Outside Bikaner, please pay online via UPI.',
+    };
+  }
+
+  if (/\bbikaner\b/i.test(address)) {
+    return {
+      eligible: true,
+      hasCompletePincode: false,
+      normalizedPincode,
+      reason:
+        'Bikaner detected in address. Enter your 6-digit Bikaner pincode (e.g., 334001) to confirm Cash Payment availability.',
+    };
+  }
+
+  return {
+    eligible: false,
+    hasCompletePincode: false,
+    normalizedPincode,
+    reason:
+      'Enter your 6-digit pincode to check Cash availability. Cash is available only in Bikaner (334xxx); Online UPI is available everywhere.',
+  };
 }
 
 export function validateBookingInput(
@@ -87,14 +166,31 @@ export function validateBookingInput(
     errors.mobile = 'Enter a valid 10-digit Indian mobile number (starting with 6–9).';
   }
 
-  if (!['razorpay', 'upi', 'cash'].includes(input.paymentMethod)) {
-    errors.paymentMethod = 'Select a valid payment option (Razorpay Online, UPI QR, or Cash).';
+  const address = input.address.trim();
+  if (address.length < 5) {
+    errors.address = 'Enter your city / street address (at least 5 characters).';
+  } else if (address.length > 300) {
+    errors.address = 'Address must be 300 characters or fewer.';
+  }
+
+  const normalizedPincode = normalizeIndianPincode(input.pincode);
+  if (!isValidIndianPincode(normalizedPincode)) {
+    errors.pincode = 'Enter a valid 6-digit Indian pincode (e.g., 334001 for Bikaner).';
+  }
+
+  const cashCheck = checkBikanerCashEligibility(address, normalizedPincode);
+  if (!['upi', 'cash'].includes(input.paymentMethod)) {
+    errors.paymentMethod = 'Select Online UPI or Cash (Bikaner only).';
+  } else if (input.paymentMethod === 'cash' && (!cashCheck.hasCompletePincode || !cashCheck.eligible)) {
+    errors.paymentMethod =
+      'Cash payment is available only for Bikaner pincodes (334xxx, e.g., 334001). Please select Online UPI.';
   }
 
   return {
     valid: Object.keys(errors).length === 0,
     errors,
     normalizedMobile,
+    normalizedPincode,
   };
 }
 

@@ -25,6 +25,7 @@ import type {
   PricingConfig,
 } from '../types/fixbyte.ts';
 import { formatINR } from '../utils/pricing.ts';
+import { buildVerifiedKnowledgeAnswer, type KnowledgeDeskAnswer } from '../utils/mayaKnowledge.ts';
 import { normalizeIndianMobile } from '../utils/validation.ts';
 import { buildGeneralWhatsAppUrl } from '../utils/whatsapp.ts';
 
@@ -52,7 +53,7 @@ const STARTER_PROMPTS = [
   'What are your Website Development packages starting from ₹1,499?',
   'How much does an Android app with 8 standard functions cost?',
   'What is the current status of my order?',
-  'How do Razorpay, UPI QR (8000540156@YBL), and Cash verification work?',
+  'How do Online UPI (8000540156 / 8000540156@YBL) and Bikaner Cash payments work?',
 ];
 
 function maskUserIdentity(email: string | null, fallbackName: string): string {
@@ -85,13 +86,14 @@ export function MayaAssistantSection({
     {
       id: 'maya-welcome',
       role: 'assistant',
-      content: `Hello! I am Maya at the FIXBYTE INDIA Help Center. Ask me about our Website Development packages (starting ${formatINR(lowestWebsite)}), Software Development (from ${formatINR(pricingConfig.softwareBasePrice)}), Android Apps (from ${formatINR(pricingConfig.androidBasePrice)}), your current order status, or Razorpay / UPI QR (${BRAND_CONTACT.upiId}) / Cash verification.`,
+      content: `Hello! I am Maya at the FIXBYTE INDIA Help Center. Ask me about our Website Development packages (starting ${formatINR(lowestWebsite)}), Software Development (from ${formatINR(pricingConfig.softwareBasePrice)}), Android Apps (from ${formatINR(pricingConfig.androidBasePrice)}), your current order status, or Online UPI QR / UPI Number ${BRAND_CONTACT.upiNumber} (${BRAND_CONTACT.upiId}) & Bikaner-only Cash payment verification.`,
       timestamp: new Date().toISOString(),
     },
   ]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [knowledgeFallback, setKnowledgeFallback] = useState<KnowledgeDeskAnswer | null>(null);
   const [faqQuery, setFaqQuery] = useState('');
   const [serverAiStatus, setServerAiStatus] = useState<{
     activeProvider: 'openai' | 'gemini' | 'unconfigured';
@@ -160,6 +162,7 @@ export function MayaAssistantSection({
     if (!trimmed || sending) return;
 
     setErrorMsg('');
+    setKnowledgeFallback(null);
     const userMsg: MayaMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
@@ -203,6 +206,7 @@ export function MayaAssistantSection({
       const data = (await response.json()) as {
         reply?: string;
         error?: string;
+        code?: string;
         provider?: 'openai' | 'gemini';
         model?: string;
         usageToday?: number;
@@ -211,12 +215,21 @@ export function MayaAssistantSection({
       if (!response.ok || !data.reply) {
         setErrorMsg(
           data.error ||
-            `Maya AI is currently unavailable. Please review the official FAQs below or contact ${BRAND_CONTACT.primaryPhone}.`,
+            `Live Maya AI is currently unavailable. Showing verified FIXBYTE INDIA catalog data below or contact ${BRAND_CONTACT.primaryPhone}.`,
         );
+        const kb = buildVerifiedKnowledgeAnswer({
+          question: trimmed,
+          pricingConfig,
+          websitePackages,
+          customerOrders,
+          faqs,
+        });
+        setKnowledgeFallback(kb);
+
         onLogMayaConversation({
           maskedUser: maskUserIdentity(userEmail, defaultName),
           questionPreview: trimmed.slice(0, 120),
-          replyPreview: (data.error || 'AI key unavailable').slice(0, 120),
+          replyPreview: (data.error || 'AI upstream unavailable').slice(0, 120),
           provider: 'unconfigured',
           model: mayaConfig.model,
           escalated: false,
@@ -378,10 +391,10 @@ export function MayaAssistantSection({
                   <span className="inline-flex items-center gap-1">
                     <Sparkles className="w-3 h-3 text-blue-700" aria-hidden="true" />
                     {serverAiStatus?.activeProvider === 'openai'
-                      ? `OpenAI (${mayaConfig.model})`
+                      ? `OpenAI Active (${mayaConfig.model})`
                       : serverAiStatus?.activeProvider === 'gemini'
-                        ? 'Gemini Fallback Active'
-                        : 'Server AI Key Pending (Configure OPENAI_API_KEY)'}
+                        ? 'Gemini AI Active (Auto Failover)'
+                        : 'Configure GEMINI_API_KEY or OPENAI_API_KEY in Secrets'}
                   </span>
                   <span>·</span>
                   <span className="font-mono">
@@ -445,12 +458,46 @@ export function MayaAssistantSection({
             )}
 
             {errorMsg && (
-              <div
-                role="alert"
-                className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2"
-              >
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>{errorMsg}</span>
+              <div className="space-y-3">
+                <div
+                  role="alert"
+                  className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{errorMsg}</span>
+                </div>
+
+                {knowledgeFallback && (
+                  <div
+                    data-testid="maya-verified-knowledge-card"
+                    className="p-4 rounded-2xl bg-white border border-blue-200 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-mono font-bold text-blue-700">
+                        {knowledgeFallback.title.toUpperCase()}
+                      </p>
+                      <span className="text-[10px] font-mono text-slate-500">
+                        Verified Catalog Lookup
+                      </span>
+                    </div>
+                    <p className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                      {knowledgeFallback.body}
+                    </p>
+                    {knowledgeFallback.matchedFaqs.length > 0 && (
+                      <div className="pt-2.5 border-t border-slate-100 space-y-2">
+                        <p className="text-[11px] font-semibold text-slate-500">Related FAQs:</p>
+                        <ul className="space-y-1.5">
+                          {knowledgeFallback.matchedFaqs.map((faq) => (
+                            <li key={faq.id} className="text-xs">
+                              <p className="font-bold text-slate-900">{faq.question}</p>
+                              <p className="text-slate-600">{faq.answer}</p>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
             <div ref={endRef} />
@@ -566,7 +613,7 @@ export function MayaAssistantSection({
             {cbSuccess && (
               <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
-                <span>Callback scheduled. Logged in FIXBYTE Admin Desk.</span>
+                <span>Callback scheduled with FIXBYTE INDIA support team.</span>
               </div>
             )}
 

@@ -1,8 +1,10 @@
 import type {
   CouponCode,
+  DashboardConfig,
   FaqItem,
   PaymentMethod,
   PaymentStatus,
+  PortfolioItem,
   PricingConfig,
   ProjectStatus,
   SeparateQuoteAddon,
@@ -10,17 +12,24 @@ import type {
   StandardFunctionOption,
 } from '../types/fixbyte.ts';
 
+export const OWNER_ADMIN_EMAIL = 'hiddenvirus3002@gmail.com';
+
 export const BRAND_CONTACT = {
   brandName: 'FIXBYTE INDIA',
-  tagline: 'Software, Android Apps & Digital Solutions',
+  tagline: 'Your Trusted Digital Growth Partner',
   primaryPhone: '7357204736',
   alternatePhone: '8000540156',
   whatsappNumber: '917357204736',
   email: 'fixbytesupports@gmail.com',
   upiId: '8000540156@YBL',
+  upiNumber: '8000540156',
   footerCredit: 'Designed by Fixbyteindia',
   officeHours: 'Mon – Sat, 9:30 AM – 7:30 PM IST',
-  ownerAdminEmails: ['fixbytesupports@gmail.com', 'tharthreadteam@gmail.com'],
+  ownerAdminEmails: [
+    'hiddenvirus3002@gmail.com',
+    'fixbytesupports@gmail.com',
+    'tharthreadteam@gmail.com',
+  ],
 } as const;
 
 export const DEFAULT_PRICING_CONFIG: PricingConfig = {
@@ -38,6 +47,8 @@ export const PRICING_CONSTANTS = {
 } as const;
 
 export const HERO_IMAGE_PATH = '/src/assets/images/hero_fixbyte_studio_1797076626777.jpg';
+export const ANDROID_IMAGE_PATH = '/src/assets/images/service_android_app_1797076624984.jpg';
+export const SOFTWARE_IMAGE_PATH = '/src/assets/images/service_business_software_1797076625329.jpg';
 
 export const SERVICES_CATALOG: ServiceDefinition[] = [
   {
@@ -341,8 +352,8 @@ export const SEPARATE_QUOTE_ADDONS: SeparateQuoteAddon[] = [
   },
   {
     id: 'payment_gateway',
-    label: 'Payment Gateway Setup',
-    detail: 'Razorpay / Cashfree merchant onboarding, webhooks, and live checkout.',
+    label: 'Online Payment Integration',
+    detail: 'Merchant checkout onboarding, payment webhooks, and settlement setup.',
   },
   {
     id: 'otp_sms',
@@ -396,23 +407,23 @@ export const DEFAULT_FAQS: FaqItem[] = [
   {
     id: 'faq_2',
     category: 'Orders',
-    question: 'When is my order officially confirmed?',
+    question: 'What happens after I submit an order request?',
     answer:
-      'Submitting an enquiry creates a Request Received record. Your order is officially confirmed only after a FIXBYTE INDIA administrator reviews your requirements and accepts the order—at which point you receive the green ORDER CONFIRMED notification.',
+      'You receive an instant confirmation with your unique FIXBYTE INDIA Order ID. Our team then reviews your requirements, confirms final scope and schedule, and updates your live progress tracker across every milestone.',
   },
   {
     id: 'faq_3',
     category: 'Payments',
-    question: 'How are Razorpay, UPI QR, and Cash payments verified?',
+    question: 'Which payment methods are accepted and where is Cash available?',
     answer:
-      'Razorpay online payments are verified cryptographically on our server using HMAC-SHA256 signatures and webhooks. Static UPI QR payments (to 8000540156@YBL) and Cash payments are verified manually by our accounts team—screenshots or customer-submitted references are never auto-marked as paid.',
+      'Online Payment via our official UPI QR Code (8000540156@YBL) or UPI Number (8000540156) is available across all locations in India. Cash payment is available strictly in Bikaner (334xxx pincodes, e.g., 334001). All UPI UTR references and Cash receipts are verified manually by our accounts team before marking Verified.',
   },
   {
     id: 'faq_4',
     category: 'Support',
     question: 'How can I request revisions or contact FIXBYTE INDIA directly?',
     answer:
-      'You can submit revision notes directly inside My Orders once work begins, raise a ticket in the Maya Help Center, email fixbytesupports@gmail.com, or call/WhatsApp 7357204736 (alternate: 8000540156).',
+      'You can submit revision notes directly inside My Projects once work begins, raise a ticket in Support, email fixbytesupports@gmail.com, or call/WhatsApp 7357204736 (alternate: 8000540156).',
   },
 ];
 
@@ -425,38 +436,27 @@ export const PAYMENT_METHOD_DETAILS: Record<
     verificationNote: string;
   }
 > = {
-  razorpay: {
-    label: 'Razorpay Online Checkout (UPI / Cards / NetBanking)',
-    shortLabel: 'Razorpay Online',
-    instructions: [
-      'Create a secure server-generated Razorpay Order tied directly to your FIXBYTE INDIA Order ID (INR).',
-      'Pay using UPI, debit/credit cards, or NetBanking inside official Razorpay Checkout.',
-      'Our backend verifies your payment signature and webhook cryptographically before marking the receipt Verified.',
-    ],
-    verificationNote:
-      'Never relies on browser callbacks alone. Status updates only after server-side signature verification.',
-  },
   upi: {
-    label: `UPI QR Payment (${BRAND_CONTACT.upiId})`,
-    shortLabel: 'UPI QR',
+    label: `Online UPI Payment (QR Code & UPI Number ${BRAND_CONTACT.upiNumber})`,
+    shortLabel: 'Online UPI',
     instructions: [
-      `Scan the official FIXBYTE INDIA UPI QR code or pay directly to UPI ID: ${BRAND_CONTACT.upiId}.`,
+      `Scan the official FIXBYTE INDIA UPI QR code or pay directly using UPI ID ${BRAND_CONTACT.upiId} or UPI Number ${BRAND_CONTACT.upiNumber}.`,
       'Mention your FIXBYTE Order ID in the UPI remarks field.',
-      'Submit your 12-digit UTR / UPI transaction reference (and optional receipt screenshot name) in My Orders for manual admin verification.',
+      'Submit your 12-digit UTR / UPI transaction reference in My Projects for manual Admin verification.',
     ],
     verificationNote:
-      'Static UPI QR references and screenshots are verified manually by Admin—never auto-marked as Verified.',
+      'Available across all cities & pincodes in India. UPI references are verified manually by our team—never auto-marked as Verified.',
   },
   cash: {
-    label: 'Cash Payment (Office / Authorized Representative)',
-    shortLabel: 'Cash',
+    label: 'Cash Payment (Bikaner Only — 334xxx Pincodes)',
+    shortLabel: 'Cash (Bikaner Only)',
     instructions: [
-      'Select Cash Payment and pay at the FIXBYTE INDIA office or to an authorized FIXBYTE INDIA representative.',
-      'Collect a receipt slip carrying your FIXBYTE Order ID.',
-      'Admin records and verifies received cash before unlocking your verified digital receipt.',
+      'Available exclusively for customers located in Bikaner (valid Bikaner pincodes such as 334001–334999).',
+      'Pay in person at the FIXBYTE INDIA Bikaner desk or to an authorized representative and collect a receipt carrying your Order ID.',
+      'Admin logs and verifies received cash before issuing your verified digital receipt.',
     ],
     verificationNote:
-      'Cash payments remain Pending Verification until confirmed and logged by FIXBYTE INDIA Admin.',
+      'Cash payments are only offered in Bikaner (334xxx) and stay Pending Verification until confirmed by FIXBYTE INDIA Admin.',
   },
 };
 
@@ -552,12 +552,12 @@ export const PAYMENT_STATUS_META: Record<
   verified: {
     label: 'Payment Verified',
     tone: 'emerald',
-    helper: 'Verified via server-side Razorpay signature or manual Admin confirmation.',
+    helper: 'Manually verified and confirmed by FIXBYTE INDIA accounts team.',
   },
   failed: {
     label: 'Payment Failed',
     tone: 'rose',
-    helper: 'Payment attempt did not complete. You may retry or use UPI QR.',
+    helper: 'Payment attempt did not complete. Please retry via UPI QR or UPI Number.',
   },
   rejected: {
     label: 'Verification Rejected',
@@ -565,6 +565,74 @@ export const PAYMENT_STATUS_META: Record<
     helper: 'Reference could not be matched. Please contact 7357204736.',
   },
 };
+
+export const DEFAULT_DASHBOARD_CONFIG: DashboardConfig = {
+  brandPositioning: 'Your Trusted Digital Growth Partner',
+  brandMessage: 'We turn your ideas into professional digital solutions.',
+  heroHeadline: "Let's Build Something Amazing Together.",
+  heroSubtext:
+    'Professional websites, mobile apps and digital solutions designed to help your business grow.',
+  bannerText: '',
+  showBanner: false,
+  sections: {
+    trust: true,
+    services: true,
+    howWeWork: true,
+    portfolio: true,
+    customerExperience: true,
+    mayaSupport: true,
+    reviews: true,
+    contactFooter: true,
+  },
+};
+
+export const DEFAULT_PORTFOLIO_ITEMS: PortfolioItem[] = [
+  {
+    id: 'port-concept-1',
+    title: 'Modern Business Web Presence',
+    category: 'Website Development',
+    description:
+      'Clean, mobile-responsive company website layout featuring service showcases, WhatsApp enquiry actions, and structured contact journeys.',
+    label: 'Concept Design',
+    imageUrl: '/src/assets/images/hero_fixbyte_studio_1797076626777.jpg',
+    highlights: [
+      'Responsive desktop & mobile layout architecture',
+      'Direct WhatsApp & enquiry form lead capture',
+      'Structured navigation designed for clarity and trust',
+    ],
+    featured: true,
+  },
+  {
+    id: 'port-concept-2',
+    title: 'Android Customer Booking Experience',
+    category: 'Android App Development',
+    description:
+      'Touch-friendly Android application concept built for local businesses to accept bookings, manage customer profiles, and share real-time progress updates.',
+    label: 'Demo Project',
+    imageUrl: '/src/assets/images/service_android_app_1797076624984.jpg',
+    highlights: [
+      'Intuitive mobile booking and order tracking flow',
+      'Clean white-and-blue customer interface',
+      'Integrated notification and support screens',
+    ],
+    featured: true,
+  },
+  {
+    id: 'port-concept-3',
+    title: 'Counter Billing & Operations Suite',
+    category: 'Custom Software Development',
+    description:
+      'Structured desktop and web business software concept for managing daily invoices, inventory tracking, customer directories, and organized reporting.',
+    label: 'Concept Design',
+    imageUrl: '/src/assets/images/service_business_software_1797076625329.jpg',
+    highlights: [
+      'Printable GST-ready invoice workflow',
+      'Centralized customer and stock register',
+      'Role-based operator access and exportable summaries',
+    ],
+    featured: true,
+  },
+];
 
 export function getServiceById(
   serviceId: string,

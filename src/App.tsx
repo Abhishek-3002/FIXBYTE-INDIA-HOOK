@@ -3,8 +3,11 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   BRAND_CONTACT,
   DEFAULT_COUPONS,
+  DEFAULT_DASHBOARD_CONFIG,
   DEFAULT_FAQS,
+  DEFAULT_PORTFOLIO_ITEMS,
   DEFAULT_PRICING_CONFIG,
+  OWNER_ADMIN_EMAIL,
   SERVICES_CATALOG,
   STANDARD_FUNCTIONS,
   getServiceById,
@@ -57,6 +60,7 @@ import type {
   CoreServiceId,
   CouponCode,
   CustomerReview,
+  DashboardConfig,
   FaqItem,
   MayaAdminConfig,
   MayaConversationLog,
@@ -64,6 +68,7 @@ import type {
   PaymentMethod,
   PaymentRecord,
   PaymentStatus,
+  PortfolioItem,
   PricingConfig,
   ProjectStatus,
   ServiceDefinition,
@@ -73,6 +78,7 @@ import type {
 import { calculateQuotation, formatINR, generateOrderCode } from './utils/pricing.ts';
 import { buildGeneralWhatsAppUrl } from './utils/whatsapp.ts';
 import { TopBar } from './components/TopBar.tsx';
+import { HomeDashboardSection } from './components/HomeDashboardSection.tsx';
 import { PricingCalculatorSection } from './components/PricingCalculatorSection.tsx';
 import { BookingSection, type WebsiteOrderPreselection } from './components/BookingSection.tsx';
 import { OrdersSection } from './components/OrdersSection.tsx';
@@ -80,6 +86,7 @@ import { PaymentsSection } from './components/PaymentsSection.tsx';
 import { MayaAssistantSection } from './components/MayaAssistantSection.tsx';
 import { SupportNotificationsSection } from './components/SupportNotificationsSection.tsx';
 import { AdminDeskSection } from './components/AdminDeskSection.tsx';
+import { OwnAdminGate } from './components/OwnAdminGate.tsx';
 import { OrderConfirmedOverlay } from './components/OrderConfirmedOverlay.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 
@@ -92,18 +99,27 @@ const DEFAULT_FUNCTIONS = [
 ];
 
 const DEFAULT_MAYA_CONFIG: MayaAdminConfig = {
-  provider: 'openai',
+  provider: 'auto',
   model: 'gpt-4o-mini',
   dailyLimitPerUser: 40,
   approvedBusinessInfo:
-    'FIXBYTE INDIA offers Website Development (Basic ₹1,499, Professional ₹2,999, Premium ₹5,999, Advanced Custom ₹9,999+), Android Apps (from ₹4,000), Business Software (from ₹5,000), Logo/Graphic Design, Social Media Creatives, Billing Software Setup, and Video/Photo Editing. Official UPI: 8000540156@YBL. WhatsApp/Call: 7357204736 / 8000540156.',
+    'FIXBYTE INDIA offers Website Development (Basic ₹1,499, Professional ₹2,999, Premium ₹5,999, Advanced Custom ₹9,999+), Android Apps (from ₹4,000), Business Software (from ₹5,000), Logo/Graphic Design, Social Media Creatives, Billing Software Setup, and Video/Photo Editing. Official Online UPI: 8000540156@YBL (UPI Number: 8000540156). Cash Payment is available ONLY in Bikaner (pincode 334xxx). WhatsApp/Call: 7357204736 / 8000540156.',
   customInstructions:
-    'Be concise, polite, and transparent in Indian Rupees (INR). Always clarify that estimates are indicative, orders are confirmed only after FIXBYTE INDIA Admin review, and UPI QR/Cash payments require manual verification.',
+    'Be concise, polite, and transparent in Indian Rupees (INR). Clarify that estimates are indicative, Cash payment is available only in Bikaner (334xxx), all other locations pay online via Official UPI QR / UPI Number 8000540156 (8000540156@YBL), and every payment requires manual FIXBYTE INDIA verification.',
   escalationNote: 'Escalate complex quotations or disputes to FIXBYTE INDIA Human Support Desk.',
 };
 
+function getInitialSectionFromPath(): AppSection {
+  if (typeof window !== 'undefined' && window.location.pathname.toLowerCase() === '/own') {
+    return 'own';
+  }
+  return 'dashboard';
+}
+
 export default function App() {
-  const [activeSection, setActiveSection] = useState<AppSection>('home');
+  const [activeSection, setActiveSection] = useState<AppSection>(getInitialSectionFromPath);
+  const [ownAdminToken, setOwnAdminToken] = useState<string | null>(null);
+  const [ownVerifiedEmail, setOwnVerifiedEmail] = useState<string>(OWNER_ADMIN_EMAIL);
   const [services, setServices] = useState<ServiceDefinition[]>(SERVICES_CATALOG);
   const [pricingConfig, setPricingConfig] = useState<PricingConfig>(DEFAULT_PRICING_CONFIG);
   const [websitePackages, setWebsitePackages] = useState<WebsitePackage[]>(
@@ -141,6 +157,8 @@ export default function App() {
   const [tickets, setTickets] = useState<SupportTicket[]>(DEMO_SUPPORT_TICKETS);
   const [callbacks, setCallbacks] = useState<CallbackRequest[]>(DEMO_CALLBACKS);
   const [reviews, setReviews] = useState<CustomerReview[]>(DEMO_REVIEWS);
+  const [dashboardConfig, setDashboardConfig] = useState<DashboardConfig>(DEFAULT_DASHBOARD_CONFIG);
+  const [portfolioItems, setPortfolioItems] = useState<PortfolioItem[]>(DEFAULT_PORTFOLIO_ITEMS);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(DEMO_AUDIT_LOGS);
   const [confirmedOrderModal, setConfirmedOrderModal] = useState<BookingOrder | null>(null);
 
@@ -156,6 +174,15 @@ export default function App() {
   // Validate Firestore connectivity once on startup
   useEffect(() => {
     void testFirestoreConnection();
+  }, []);
+
+  // Sync browser back/forward navigation with /own separate page
+  useEffect(() => {
+    const onPopState = () => {
+      setActiveSection(getInitialSectionFromPath());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   // Subscribe to Firebase Auth state
@@ -272,8 +299,17 @@ export default function App() {
     [notifications],
   );
 
+  const activeOrdersCount = useMemo(
+    () =>
+      orders.filter((o) => !['delivered', 'cancelled', 'refunded'].includes(o.projectStatus))
+        .length,
+    [orders],
+  );
+
+  const approvedReviews = useMemo(() => reviews.filter((r) => r.approved), [reviews]);
+
   const appendAudit = async (action: string, target: string, details: string) => {
-    const actorEmail = user?.email || 'admin-desk@fixbyteindia.local';
+    const actorEmail = ownAdminToken ? ownVerifiedEmail : user?.email || OWNER_ADMIN_EMAIL;
     if (user && isVerifiedCloudAdmin) {
       try {
         const created = await createAuditLogInFirestore({ actorEmail, action, target, details });
@@ -298,7 +334,28 @@ export default function App() {
 
   const handleNavigate = (section: AppSection) => {
     setActiveSection(section);
+    if (typeof window !== 'undefined') {
+      const targetPath = section === 'own' ? '/own' : '/';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ section }, '', targetPath);
+      }
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleLockOwnDesk = async () => {
+    const tokenToRevoke = ownAdminToken;
+    setOwnAdminToken(null);
+    if (tokenToRevoke) {
+      try {
+        await fetch('/api/own/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${tokenToRevoke}` },
+        });
+      } catch {
+        // Ignore network errors on logout
+      }
+    }
   };
 
   const handleToggleFunction = (functionId: string) => {
@@ -339,9 +396,34 @@ export default function App() {
     setCalculatorCoreService(serviceId);
     setBookingServiceId(serviceId);
     setSelectedFunctionIds(STANDARD_FUNCTIONS.slice(0, count).map((f) => f.id));
-    setActiveSection('home');
+    setActiveSection('services');
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.pushState({ section: 'services' }, '', '/');
+    }
     setTimeout(() => {
       document.getElementById('price-calculator')?.scrollIntoView({ behavior: 'smooth' });
+    }, 60);
+  };
+
+  const handleExploreServicesFromDashboard = (focusServiceId?: ServiceId) => {
+    if (focusServiceId === 'business_software' || focusServiceId === 'android_app') {
+      setCalculatorCoreService(focusServiceId);
+      setBookingServiceId(focusServiceId);
+    }
+    setActiveSection('services');
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.pushState({ section: 'services' }, '', '/');
+    }
+    setTimeout(() => {
+      if (focusServiceId === 'business_website') {
+        document.getElementById('website-builder')?.scrollIntoView({ behavior: 'smooth' });
+      } else if (focusServiceId === 'business_software' || focusServiceId === 'android_app') {
+        document.getElementById('price-calculator')?.scrollIntoView({ behavior: 'smooth' });
+      } else if (focusServiceId) {
+        document.getElementById('additional-services-heading')?.scrollIntoView({ behavior: 'smooth' });
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     }, 60);
   };
 
@@ -366,6 +448,8 @@ export default function App() {
     separateQuoteAddons: string[];
     customerName: string;
     mobile: string;
+    address: string;
+    pincode: string;
     paymentMethod: PaymentMethod;
     couponCode: string;
     websiteOverrideEstimate?: WebsiteEstimateBreakdown;
@@ -423,13 +507,15 @@ export default function App() {
         isCustomQuote: finalIsCustomQuote,
         customerName: payload.customerName,
         mobile: payload.mobile,
+        address: payload.address,
+        pincode: payload.pincode,
         paymentMethod: payload.paymentMethod,
       });
 
       const notif = await createNotificationInFirestore({
         ownerId: user.uid,
-        title: `Order Request Received (${orderCode})`,
-        message: `${payload.projectName} (${finalEstimatedTotal > 0 ? formatINR(finalEstimatedTotal) : 'Custom Estimate'}) is awaiting FIXBYTE INDIA Admin review & acceptance.`,
+        title: `Order Placed (${orderCode})`,
+        message: `${payload.projectName} (${finalEstimatedTotal > 0 ? formatINR(finalEstimatedTotal) : 'Custom Estimate'}) placed successfully. Awaiting FIXBYTE INDIA review & payment verification.`,
         category: 'order',
         orderId: created.id,
       });
@@ -437,6 +523,7 @@ export default function App() {
       setOrders((prev) => [created, ...prev]);
       setNotifications((prev) => [notif, ...prev]);
       setWebsitePreselection(null);
+      setConfirmedOrderModal(created);
       return created;
     }
 
@@ -460,6 +547,8 @@ export default function App() {
       isCustomQuote: finalIsCustomQuote,
       customerName: payload.customerName,
       mobile: payload.mobile,
+      address: payload.address,
+      pincode: payload.pincode,
       paymentMethod: payload.paymentMethod,
       paymentStatus: 'pending_verification',
       projectStatus: 'request_received',
@@ -472,8 +561,8 @@ export default function App() {
     const localNotif: NotificationItem = {
       id: `local_ntf_${Date.now().toString(36)}`,
       ownerId: 'demo-guest',
-      title: `Order Request Received (${orderCode})`,
-      message: `${payload.projectName} (${finalEstimatedTotal > 0 ? formatINR(finalEstimatedTotal) : 'Custom Estimate'}) logged. Awaiting Admin acceptance.`,
+      title: `Order Placed (${orderCode})`,
+      message: `${payload.projectName} (${finalEstimatedTotal > 0 ? formatINR(finalEstimatedTotal) : 'Custom Estimate'}) placed successfully. Awaiting review & payment verification.`,
       category: 'order',
       orderId: localOrder.id,
       read: false,
@@ -484,6 +573,7 @@ export default function App() {
     setOrders((prev) => [localOrder, ...prev]);
     setNotifications((prev) => [localNotif, ...prev]);
     setWebsitePreselection(null);
+    setConfirmedOrderModal(localOrder);
     return localOrder;
   };
 
@@ -576,66 +666,7 @@ export default function App() {
     setNotifications((prev) => [localNotif, ...prev]);
   };
 
-  const handleRazorpayVerified = async (payload: {
-    order: BookingOrder;
-    razorpayOrderId: string;
-    razorpayPaymentId: string;
-  }) => {
-    const nowIso = new Date().toISOString();
-    const { order, razorpayOrderId, razorpayPaymentId } = payload;
-
-    if (user && isVerifiedCloudAdmin && !order.isDemo) {
-      await adminUpdateOrderInFirestore({
-        orderId: order.id,
-        paymentStatus: 'verified',
-        projectStatus: order.projectStatus,
-        paymentReference: razorpayPaymentId,
-        razorpayOrderId,
-        razorpayPaymentId,
-      });
-    }
-
-    setOrders((prev) =>
-      prev.map((o) =>
-        o.id === order.id
-          ? {
-              ...o,
-              paymentStatus: 'verified',
-              paymentReference: razorpayPaymentId,
-              razorpayOrderId,
-              razorpayPaymentId,
-              updatedAt: nowIso,
-            }
-          : o,
-      ),
-    );
-
-    const newPayment: PaymentRecord = {
-      id: `rzp_${Date.now().toString(36)}`,
-      ownerId: order.ownerId,
-      orderId: order.id,
-      orderCode: order.orderCode,
-      projectName: order.projectName,
-      customerName: order.customerName,
-      amount: order.estimatedTotal,
-      paymentMethod: 'razorpay',
-      referenceNumber: razorpayPaymentId,
-      razorpayOrderId,
-      razorpayPaymentId,
-      status: 'verified',
-      notes: 'Cryptographically verified via server-side Razorpay HMAC-SHA256 signature.',
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-    setPayments((prev) => [newPayment, ...prev]);
-    await appendAudit(
-      'RAZORPAY_VERIFIED',
-      order.orderCode,
-      `Server verified Razorpay payment ${razorpayPaymentId} (${razorpayOrderId}).`,
-    );
-  };
-
-  // ADMIN ACTION: Accept Order -> sets 'confirmed' AND displays full-screen green ORDER CONFIRMED popup
+  // ADMIN ACTION: Accept Order -> sets 'confirmed' silently (green confirmation popup is shown to the customer on order placement, NOT on Admin screen)
   const handleAdminAcceptOrder = async (order: BookingOrder) => {
     const nowIso = new Date().toISOString();
     if (user && isVerifiedCloudAdmin && !order.isDemo) {
@@ -659,8 +690,8 @@ export default function App() {
       {
         id: `ntf_conf_${Date.now().toString(36)}`,
         ownerId: order.ownerId,
-        title: `ORDER CONFIRMED (${order.orderCode})`,
-        message: `FIXBYTE INDIA Admin accepted ${order.projectName}. Your project slot is now confirmed.`,
+        title: `Order Accepted by FIXBYTE INDIA (${order.orderCode})`,
+        message: `FIXBYTE INDIA accepted ${order.projectName}. Your project slot is now confirmed.`,
         category: 'status',
         orderId: order.id,
         read: false,
@@ -672,9 +703,8 @@ export default function App() {
     await appendAudit(
       'ORDER_ACCEPTED',
       order.orderCode,
-      `Accepted ${order.projectName} and triggered customer ORDER CONFIRMED confirmation.`,
+      `Accepted ${order.projectName} and updated status to Order Confirmed.`,
     );
-    setConfirmedOrderModal(updatedOrder);
   };
 
   const handleAdminRejectOrder = async (order: BookingOrder) => {
@@ -871,6 +901,10 @@ export default function App() {
         activeSection={activeSection}
         onNavigate={handleNavigate}
         unreadNotifications={unreadNotificationsCount}
+        userEmail={user?.email ?? null}
+        userDisplayName={user?.displayName ?? null}
+        activeOrdersCount={activeOrdersCount}
+        onOpenAccount={handleOpenAuthModal}
       />
 
       {bannerError && (
@@ -888,22 +922,25 @@ export default function App() {
         </div>
       )}
 
-      {/* Non-sticky mobile quick switch to Web Admin Desk (preserves <=15% sticky height cap) */}
-      <div className="md:hidden bg-white border-b border-slate-200 px-4 py-2 flex items-center justify-between text-xs">
-        <span className="text-slate-600 font-medium">
-          {activeSection === 'admin' ? 'Web Admin Desk' : 'Customer Portal'}
-        </span>
-        <button
-          type="button"
-          onClick={() => handleNavigate(activeSection === 'admin' ? 'home' : 'admin')}
-          className="font-semibold text-blue-700 hover:text-blue-800 cursor-pointer"
-        >
-          {activeSection === 'admin' ? 'Switch to Customer View →' : 'Open Web Admin Desk →'}
-        </button>
-      </div>
-
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pb-20 md:pb-8">
-        {activeSection === 'home' && (
+        {activeSection === 'dashboard' && (
+          <HomeDashboardSection
+            config={dashboardConfig}
+            portfolioItems={portfolioItems}
+            approvedReviews={approvedReviews}
+            userEmail={user?.email ?? null}
+            userDisplayName={user?.displayName ?? null}
+            customerOrders={orders}
+            onExploreServices={handleExploreServicesFromDashboard}
+            onCustomiseService={handleProceedToBooking}
+            onOpenProjects={() => handleNavigate('orders')}
+            onOpenMaya={() => handleNavigate('maya')}
+            onOpenSupport={() => handleNavigate('support')}
+            onOpenAccount={handleOpenAuthModal}
+          />
+        )}
+
+        {activeSection === 'services' && (
           <PricingCalculatorSection
             services={services}
             pricingConfig={pricingConfig}
@@ -911,7 +948,7 @@ export default function App() {
             websiteFeatures={websiteFeatures}
             coupons={coupons}
             appliedCouponCode={appliedCouponCode}
-            reviews={reviews}
+            reviews={approvedReviews}
             selectedServiceId={calculatorCoreService}
             selectedFunctionIds={selectedFunctionIds}
             separateQuoteAddonIds={separateQuoteAddonIds}
@@ -976,9 +1013,8 @@ export default function App() {
             onSignIn={handleOpenAuthModal}
             onSignOut={() => void handleSignOut()}
             onBookNew={() => handleNavigate('book')}
-            onOpenAdminDesk={() => handleNavigate('admin')}
+            onOpenMaya={() => handleNavigate('maya')}
             onSubmitPaymentReference={handleSubmitPaymentReference}
-            onRazorpayVerified={handleRazorpayVerified}
             onAddRevisionRequest={(orderId, message) => {
               setOrders((prev) =>
                 prev.map((o) =>
@@ -1001,7 +1037,12 @@ export default function App() {
             }}
             onAddReview={(rev) => {
               setReviews((prev) => [
-                { id: `rev_${Date.now().toString(36)}`, ...rev, createdAt: new Date().toISOString() },
+                {
+                  id: `rev_${Date.now().toString(36)}`,
+                  ...rev,
+                  approved: false,
+                  createdAt: new Date().toISOString(),
+                },
                 ...prev,
               ]);
             }}
@@ -1072,12 +1113,20 @@ export default function App() {
           />
         )}
 
-        {activeSection === 'admin' && (
+        {activeSection === 'own' && !ownAdminToken && (
+          <OwnAdminGate
+            onAuthenticated={(token, email) => {
+              setOwnAdminToken(token);
+              setOwnVerifiedEmail(email);
+            }}
+            onExitToHome={() => handleNavigate('dashboard')}
+          />
+        )}
+
+        {activeSection === 'own' && ownAdminToken && (
           <AdminDeskSection
-            isVerifiedCloudAdmin={isVerifiedCloudAdmin}
-            userEmail={user?.email ?? null}
-            authBusy={authBusy}
-            onSignIn={handleOpenAuthModal}
+            verifiedOwnerEmail={ownVerifiedEmail}
+            onLockOwnDesk={handleLockOwnDesk}
             orders={orders}
             payments={payments}
             services={services}
@@ -1091,6 +1140,9 @@ export default function App() {
             tickets={tickets}
             callbacks={callbacks}
             auditLogs={auditLogs}
+            dashboardConfig={dashboardConfig}
+            portfolioItems={portfolioItems}
+            reviews={reviews}
             onAcceptOrder={handleAdminAcceptOrder}
             onRejectOrder={handleAdminRejectOrder}
             onUpdateOrderStatus={handleAdminUpdateOrderStatus}
@@ -1124,6 +1176,37 @@ export default function App() {
                 'MAYA_AI',
                 `Provider: ${next.provider}, Model: ${next.model}, Daily limit: ${next.dailyLimitPerUser}.`,
               );
+            }}
+            onSaveDashboardConfig={(next) => {
+              setDashboardConfig(next);
+              void appendAudit(
+                'DASHBOARD_CMS_UPDATED',
+                'HOME_DASHBOARD',
+                `Updated Home Dashboard copy and section visibility.`,
+              );
+            }}
+            onAddPortfolioItem={(item) => {
+              setPortfolioItems((prev) => [item, ...prev]);
+              void appendAudit('PORTFOLIO_ADDED', item.label, `Added "${item.title}".`);
+            }}
+            onDeletePortfolioItem={(itemId) => {
+              const target = portfolioItems.find((p) => p.id === itemId);
+              setPortfolioItems((prev) => prev.filter((p) => p.id !== itemId));
+              void appendAudit(
+                'PORTFOLIO_DELETED',
+                target?.title ?? itemId,
+                'Removed portfolio showcase item.',
+              );
+            }}
+            onToggleApproveReview={(reviewId) => {
+              setReviews((prev) =>
+                prev.map((r) => (r.id === reviewId ? { ...r, approved: !r.approved } : r)),
+              );
+              void appendAudit('REVIEW_MODERATED', reviewId, 'Toggled review visibility on Home Dashboard.');
+            }}
+            onDeleteReview={(reviewId) => {
+              setReviews((prev) => prev.filter((r) => r.id !== reviewId));
+              void appendAudit('REVIEW_DELETED', reviewId, 'Deleted customer review.');
             }}
             onAddService={(svc) => {
               setServices((prev) => [...prev, svc]);
@@ -1169,14 +1252,19 @@ export default function App() {
         )}
       </main>
 
-      {/* Account Authentication Modal (Email Login, Registration, Password Reset, Google & Account Deletion) */}
+      {/* Customer Account, Profile & Live Order Status Hub (Top Bar Button) */}
       <AuthModal
         open={authModalOpen}
         currentUserEmail={user?.email ?? null}
+        currentUserDisplayName={user?.displayName ?? null}
+        orders={orders}
         onClose={() => setAuthModalOpen(false)}
+        onSignOut={handleSignOut}
+        onOpenOrders={() => handleNavigate('orders')}
+        onBookNew={() => handleNavigate('book')}
       />
 
-      {/* Full-Screen Green ORDER CONFIRMED Modal (Triggered Strictly Upon Admin Acceptance) */}
+      {/* Full-Screen Green ORDER PLACED SUCCESSFULLY Modal (Triggered Immediately When Customer Submits Order) */}
       <OrderConfirmedOverlay
         order={confirmedOrderModal}
         onClose={() => setConfirmedOrderModal(null)}
@@ -1186,13 +1274,15 @@ export default function App() {
         }}
       />
 
-      {/* Footer with Required "Designed by Fixbyteindia" WhatsApp Link */}
+      {/* Footer with Required "Designed by Fixbyteindia" WhatsApp Link & Discreet Bottom OWN Link */}
       <footer className="bg-white border-t border-slate-200 mb-14 md:mb-0">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="font-bold text-slate-900">FIXBYTE INDIA</span>
             <span aria-hidden="true">·</span>
-            <span>UPI: {BRAND_CONTACT.upiId}</span>
+            <span>
+              UPI: {BRAND_CONTACT.upiId} ({BRAND_CONTACT.upiNumber})
+            </span>
             <span aria-hidden="true">·</span>
             <a href={`mailto:${BRAND_CONTACT.email}`} className="hover:text-blue-700">
               {BRAND_CONTACT.email}
@@ -1224,6 +1314,15 @@ export default function App() {
             >
               {BRAND_CONTACT.footerCredit}
             </a>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              data-testid="footer-own-link"
+              onClick={() => handleNavigate('own')}
+              className="text-[11px] font-mono text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
+            >
+              OWN
+            </button>
           </div>
         </div>
       </footer>

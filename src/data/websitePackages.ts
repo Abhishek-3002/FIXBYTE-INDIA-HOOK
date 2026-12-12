@@ -240,7 +240,7 @@ export const DEFAULT_WEBSITE_FEATURES: WebsiteFeatureOption[] = [
   {
     id: 'online_payments',
     label: 'Online Payments',
-    description: 'Razorpay / UPI payment gateway integration with server verification.',
+    description: 'Online UPI / payment gateway integration with verified checkout workflow.',
     category: 'Business & Commerce',
     addonPrice: 1800,
   },

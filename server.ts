@@ -1,23 +1,22 @@
 import 'dotenv/config';
+import crypto from 'crypto';
+import fs from 'fs';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import QRCode from 'qrcode';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
-  detectRazorpayMode,
-  verifyRazorpayPaymentSignature,
-  verifyRazorpayWebhookSignature,
-} from './src/utils/razorpayCrypto.ts';
+  buildGoogleAuthenticatorUri,
+  generateBase32Secret,
+  verifyTotpCode,
+} from './src/utils/totp.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
-
-// In-memory idempotency stores to prevent duplicate payment & webhook processing
-const processedPaymentIds = new Set<string>();
-const processedWebhookEventIds = new Set<string>();
 
 // In-memory daily usage cap per IP for Maya AI cost control
 const mayaDailyUsage = new Map<string, { dateKey: string; count: number }>();
@@ -49,15 +48,176 @@ function apiRateLimiter(maxPerMinute: number) {
 const SUPPORTED_OPENAI_MODELS = ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o'] as const;
 const SUPPORTED_GEMINI_MODELS = ['gemini-4-hydrogen'] as const;
 
+// Strict Owner Admin Desk 2-Step Verification (Email + Password + Google Authenticator TOTP)
+const OWNER_ADMIN_EMAIL = 'hiddenvirus3002@gmail.com';
+const OWN_VAULT_PATH = path.resolve(__dirname, '.own-admin-vault.json');
+const SESSION_SIGNING_KEY =
+  process.env.ADMIN_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+
+interface StoredOwnVault {
+  email: string;
+  passwordSalt: string;
+  passwordHash: string;
+  totpSecret: string;
+  configuredAt: string;
+}
+
+interface PendingSetupEntry {
+  email: string;
+  passwordSalt: string;
+  passwordHash: string;
+  totpSecret: string;
+  expiresAt: number;
+}
+
+const pendingOwnSetups = new Map<string, PendingSetupEntry>();
+const activeOwnChallenges = new Map<string, { email: string; expiresAt: number }>();
+const revokedAdminTokens = new Set<string>();
+let lastUsedTotpStep = -1;
+
+function loadOwnVault(): StoredOwnVault | null {
+  try {
+    if (!fs.existsSync(OWN_VAULT_PATH)) return null;
+    const raw = fs.readFileSync(OWN_VAULT_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<StoredOwnVault>;
+    if (
+      parsed.email?.toLowerCase() === OWNER_ADMIN_EMAIL &&
+      typeof parsed.passwordSalt === 'string' &&
+      typeof parsed.passwordHash === 'string' &&
+      typeof parsed.totpSecret === 'string'
+    ) {
+      return parsed as StoredOwnVault;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveOwnVault(vault: StoredOwnVault): void {
+  fs.writeFileSync(OWN_VAULT_PATH, JSON.stringify(vault, null, 2), { mode: 0o600 });
+}
+
+function hashOwnerPassword(password: string, saltHex: string): string {
+  return crypto.scryptSync(password, saltHex, 64).toString('hex');
+}
+
+function constantTimeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function getEffectiveOwnerAuthConfig(): {
+  isConfigured: boolean;
+  envLocked: boolean;
+  envPassword: string | null;
+  totpSecret: string | null;
+  vault: StoredOwnVault | null;
+} {
+  const envPassword = process.env.ADMIN_OWNER_PASSWORD?.trim() || null;
+  const envTotpSecret = process.env.ADMIN_TOTP_SECRET?.trim() || null;
+  const vault = loadOwnVault();
+
+  if (envPassword && envTotpSecret) {
+    return {
+      isConfigured: true,
+      envLocked: true,
+      envPassword,
+      totpSecret: envTotpSecret,
+      vault,
+    };
+  }
+
+  if (vault) {
+    return {
+      isConfigured: true,
+      envLocked: Boolean(envPassword),
+      envPassword,
+      totpSecret: envTotpSecret || vault.totpSecret,
+      vault,
+    };
+  }
+
+  return {
+    isConfigured: false,
+    envLocked: false,
+    envPassword,
+    totpSecret: envTotpSecret,
+    vault: null,
+  };
+}
+
+function signOwnAdminToken(email: string, ttlSeconds = 7200): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: email.toLowerCase(),
+      verified2FA: true,
+      exp: Date.now() + ttlSeconds * 1000,
+      jti: crypto.randomBytes(12).toString('hex'),
+    }),
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyOwnAdminToken(token: string): { valid: boolean; email?: string } {
+  if (!token || revokedAdminTokens.has(token)) return { valid: false };
+  const parts = token.split('.');
+  if (parts.length !== 2) return { valid: false };
+  const [payloadB64, sig] = parts;
+  if (!payloadB64 || !sig) return { valid: false };
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(payloadB64)
+    .digest('base64url');
+  if (!constantTimeStringEqual(sig, expectedSig)) return { valid: false };
+
+  try {
+    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      sub?: string;
+      verified2FA?: boolean;
+      exp?: number;
+    };
+    if (
+      decoded.sub !== OWNER_ADMIN_EMAIL ||
+      decoded.verified2FA !== true ||
+      typeof decoded.exp !== 'number' ||
+      Date.now() > decoded.exp
+    ) {
+      return { valid: false };
+    }
+    return { valid: true, email: decoded.sub };
+  } catch {
+    return { valid: false };
+  }
+}
+
 function getOpenAiApiKey(): string | null {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key || key === 'MY_OPENAI_API_KEY') return null;
   return key;
 }
 
+function getGeminiApiKey(): string | null {
+  const key =
+    process.env.GEMINI_API_KEY?.trim() ||
+    process.env.GOOGLE_API_KEY?.trim() ||
+    process.env.API_KEY?.trim();
+  if (!key || key === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return key;
+}
+
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) {
     return null;
   }
   return new GoogleGenAI({
@@ -70,13 +230,23 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-function getRazorpayCredentials() {
-  const keyId = process.env.RAZORPAY_KEY_ID?.trim() || '';
-  const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
-  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || '';
-  const mode = detectRazorpayMode(keyId);
-  const enabled = Boolean(keyId && keySecret && mode !== 'unconfigured');
-  return { keyId, keySecret, webhookSecret, mode, enabled };
+async function withOneTransientRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    const code = (err as { code?: string })?.code;
+    const msg = err instanceof Error ? err.message : '';
+    if (
+      code === 'insufficient_quota' ||
+      msg.toLowerCase().includes('quota') ||
+      (status && status >= 400 && status < 500 && status !== 429)
+    ) {
+      throw err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return fn();
+  }
 }
 
 function consumeMayaDailyQuota(ip: string, dailyLimit: number): { allowed: boolean; used: number } {
@@ -146,7 +316,8 @@ Brand & Official Contact Details:
 - Primary WhatsApp / Call: 7357204736
 - Alternate Contact: 8000540156
 - Support Email: fixbytesupports@gmail.com
-- Official Static UPI QR ID: 8000540156@YBL
+- Official UPI ID: 8000540156@YBL
+- Official UPI Number: 8000540156
 - Currency: Indian Rupees (INR, ₹)
 
 A. Website Development Packages (SEPARATE from software 5-function pricing!):
@@ -164,14 +335,16 @@ B. Core Software & Android App Pricing Rules (Always label as ESTIMATES, not gua
 - Software Development: Starting ₹${swBase.toLocaleString('en-IN')}
 - First ${incLimit} standard functions are included in Software / Android App base packages.
 - Each additional standard function costs ₹${extraPrice.toLocaleString('en-IN')}.
-- Additional separate charges may apply for: Complex integrations, Hosting, Domain, Payment gateway, SMS/OTP services, Third-party services, Maintenance, and Major redesigns.
+- Additional separate charges may apply for: Complex integrations, Hosting, Domain, Online payment integration, SMS/OTP services, Third-party services, Maintenance, and Major redesigns.
 
 C. Additional Services (Custom Estimates):
 - Logo Design, Graphic Design, Social Media Creatives, Billing & Business Software Setup, Video Editing, Photo Editing.
 
 Order & Payment Verification Policies (STRICT):
-- New customer submissions create "ORDER REQUEST RECEIVED". Orders are NEVER confirmed until reviewed and accepted by FIXBYTE INDIA Admin.
-- Payment modes: Razorpay Online Checkout (server-side verified), Static UPI QR (8000540156@YBL, manual Admin verification), and Cash (manual Admin verification).
+- New customer submissions create an Order Request with a unique Order ID and show instant submission confirmation.
+- Payment modes:
+  1. Online UPI Payment (Available All India): Official UPI QR Code (8000540156@YBL) or UPI Number (8000540156). Customer submits UTR reference for manual Admin verification.
+  2. Cash Payment (Bikaner Only — 334xxx pincodes, e.g., 334001): Available strictly in Bikaner. Locations outside Bikaner must pay online via UPI.
 - Refunds & Cancellations: Evaluated by FIXBYTE INDIA Admin based on project milestone stage; never promise or confirm a refund yourself.
 - NEVER invent order statuses, payment confirmations, prices, or refund approvals.
 - If a question requires human intervention or cannot be answered from verified business data, suggest creating a support ticket or contacting WhatsApp 7357204736 / fixbytesupports@gmail.com.
@@ -224,8 +397,9 @@ async function callOpenAiChat(params: {
 
   if (!response.ok) {
     const errText = data?.error?.message || `OpenAI API returned HTTP ${response.status}`;
-    const err = new Error(errText) as Error & { status?: number };
+    const err = new Error(errText) as Error & { status?: number; code?: string };
     err.status = response.status;
+    err.code = data?.error?.code;
     throw err;
   }
 
@@ -239,24 +413,258 @@ async function callOpenAiChat(params: {
 async function startServer() {
   const app = express();
 
-  // Capture rawBody strictly for Razorpay webhook HMAC verification
-  app.use(
-    express.json({
-      limit: '128kb',
-      verify: (req, _res, buf) => {
-        (req as Request & { rawBody?: Buffer }).rawBody = buf;
-      },
-    }),
-  );
+  app.use(express.json({ limit: '128kb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'FIXBYTE INDIA' });
   });
 
+  // =========================================================================
+  // OWNER ADMIN 2-STEP AUTH + GOOGLE AUTHENTICATOR TOTP ROUTES (hiddenvirus3002@gmail.com ONLY)
+  // =========================================================================
+  app.get('/api/own/status', (_req, res) => {
+    const cfg = getEffectiveOwnerAuthConfig();
+    res.json({
+      ownerEmail: OWNER_ADMIN_EMAIL,
+      isConfigured: cfg.isConfigured,
+      envLocked: cfg.envLocked,
+      requiresTotpSetup: !cfg.isConfigured,
+    });
+  });
+
+  app.post('/api/own/setup/init', apiRateLimiter(10), async (req: Request, res: Response) => {
+    const cfg = getEffectiveOwnerAuthConfig();
+    if (cfg.isConfigured) {
+      res.status(403).json({
+        error: 'Owner 2-step authentication is already configured and locked.',
+      });
+      return;
+    }
+
+    const body = req.body as { email?: unknown; password?: unknown };
+    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
+
+    if (email !== OWNER_ADMIN_EMAIL) {
+      res.status(403).json({
+        error: `Access denied. Only ${OWNER_ADMIN_EMAIL} can initialize Owner Desk.`,
+      });
+      return;
+    }
+
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({
+        error: 'Owner password must be between 8 and 128 characters.',
+      });
+      return;
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = hashOwnerPassword(password, salt);
+    const totpSecret = cfg.totpSecret || generateBase32Secret(20);
+    const otpauthUri = buildGoogleAuthenticatorUri({
+      secretBase32: totpSecret,
+      email: OWNER_ADMIN_EMAIL,
+      issuer: 'FIXBYTE INDIA',
+    });
+
+    try {
+      const qrDataUrl = await QRCode.toDataURL(otpauthUri, {
+        width: 240,
+        margin: 1,
+      });
+      const pendingToken = crypto.randomBytes(24).toString('hex');
+      pendingOwnSetups.set(pendingToken, {
+        email: OWNER_ADMIN_EMAIL,
+        passwordSalt: salt,
+        passwordHash,
+        totpSecret,
+        expiresAt: Date.now() + 10 * 60_000,
+      });
+
+      res.json({
+        pendingToken,
+        otpauthUri,
+        qrDataUrl,
+        manualSecret: totpSecret,
+      });
+    } catch (err) {
+      console.error('Failed to generate Google Authenticator QR:', err);
+      res.status(500).json({ error: 'Could not generate Google Authenticator QR code.' });
+    }
+  });
+
+  app.post('/api/own/setup/confirm', apiRateLimiter(12), (req: Request, res: Response) => {
+    const cfg = getEffectiveOwnerAuthConfig();
+    if (cfg.isConfigured) {
+      res.status(403).json({ error: 'Owner 2-step authentication is already configured.' });
+      return;
+    }
+
+    const body = req.body as { pendingToken?: unknown; totpCode?: unknown };
+    const pendingToken = typeof body?.pendingToken === 'string' ? body.pendingToken.trim() : '';
+    const totpCode = typeof body?.totpCode === 'string' ? body.totpCode.trim() : '';
+
+    const pending = pendingOwnSetups.get(pendingToken);
+    if (!pending || Date.now() > pending.expiresAt) {
+      pendingOwnSetups.delete(pendingToken);
+      res.status(400).json({
+        error: 'Setup session expired. Please restart owner password & QR setup.',
+      });
+      return;
+    }
+
+    const check = verifyTotpCode(pending.totpSecret, totpCode);
+    if (!check.valid || check.matchedStep === null) {
+      res.status(401).json({
+        error: 'Invalid 6-digit Google Authenticator code. Check device clock and try again.',
+      });
+      return;
+    }
+
+    saveOwnVault({
+      email: OWNER_ADMIN_EMAIL,
+      passwordSalt: pending.passwordSalt,
+      passwordHash: pending.passwordHash,
+      totpSecret: pending.totpSecret,
+      configuredAt: new Date().toISOString(),
+    });
+    lastUsedTotpStep = check.matchedStep;
+    pendingOwnSetups.clear();
+
+    const adminToken = signOwnAdminToken(OWNER_ADMIN_EMAIL);
+    res.json({
+      authenticated: true,
+      email: OWNER_ADMIN_EMAIL,
+      verified2FA: true,
+      adminToken,
+    });
+  });
+
+  app.post('/api/own/login/step1', apiRateLimiter(10), (req: Request, res: Response) => {
+    const cfg = getEffectiveOwnerAuthConfig();
+    if (!cfg.isConfigured) {
+      res.status(409).json({
+        error: 'Owner 2-step verification has not been set up yet.',
+      });
+      return;
+    }
+
+    const body = req.body as { email?: unknown; password?: unknown };
+    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
+
+    if (email !== OWNER_ADMIN_EMAIL) {
+      res.status(403).json({
+        error: `Access denied. Only ${OWNER_ADMIN_EMAIL} is authorized.`,
+      });
+      return;
+    }
+
+    let passwordMatches = false;
+    if (cfg.envPassword) {
+      passwordMatches = constantTimeStringEqual(password, cfg.envPassword);
+    } else if (cfg.vault) {
+      const candidateHash = hashOwnerPassword(password, cfg.vault.passwordSalt);
+      passwordMatches = constantTimeStringEqual(candidateHash, cfg.vault.passwordHash);
+    }
+
+    if (!passwordMatches) {
+      res.status(401).json({
+        error: 'Incorrect owner email password.',
+      });
+      return;
+    }
+
+    const challengeToken = crypto.randomBytes(24).toString('hex');
+    activeOwnChallenges.set(challengeToken, {
+      email: OWNER_ADMIN_EMAIL,
+      expiresAt: Date.now() + 5 * 60_000,
+    });
+
+    res.json({
+      step1Verified: true,
+      requiresTotp: true,
+      challengeToken,
+    });
+  });
+
+  app.post('/api/own/login/step2', apiRateLimiter(12), (req: Request, res: Response) => {
+    const cfg = getEffectiveOwnerAuthConfig();
+    if (!cfg.isConfigured || !cfg.totpSecret) {
+      res.status(409).json({ error: 'Owner 2FA is not configured.' });
+      return;
+    }
+
+    const body = req.body as { challengeToken?: unknown; totpCode?: unknown };
+    const challengeToken =
+      typeof body?.challengeToken === 'string' ? body.challengeToken.trim() : '';
+    const totpCode = typeof body?.totpCode === 'string' ? body.totpCode.trim() : '';
+
+    const challenge = activeOwnChallenges.get(challengeToken);
+    if (!challenge || Date.now() > challenge.expiresAt) {
+      activeOwnChallenges.delete(challengeToken);
+      res.status(401).json({
+        error: 'Step 1 challenge expired. Please re-enter your email and password.',
+      });
+      return;
+    }
+
+    const check = verifyTotpCode(cfg.totpSecret, totpCode);
+    if (!check.valid || check.matchedStep === null) {
+      res.status(401).json({
+        error: 'Invalid Google Authenticator 6-digit code.',
+      });
+      return;
+    }
+
+    if (check.matchedStep <= lastUsedTotpStep) {
+      res.status(401).json({
+        error: 'This 6-digit code was already used. Wait for the next Google Authenticator code.',
+      });
+      return;
+    }
+
+    lastUsedTotpStep = check.matchedStep;
+    activeOwnChallenges.delete(challengeToken);
+
+    const adminToken = signOwnAdminToken(OWNER_ADMIN_EMAIL);
+    res.json({
+      authenticated: true,
+      email: OWNER_ADMIN_EMAIL,
+      verified2FA: true,
+      adminToken,
+    });
+  });
+
+  app.get('/api/own/session', (req: Request, res: Response) => {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const check = verifyOwnAdminToken(token);
+    if (!check.valid) {
+      res.status(401).json({ authenticated: false });
+      return;
+    }
+    res.json({
+      authenticated: true,
+      email: check.email,
+      verified2FA: true,
+    });
+  });
+
+  app.post('/api/own/logout', (req: Request, res: Response) => {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (token) {
+      revokedAdminTokens.add(token);
+    }
+    res.json({ loggedOut: true });
+  });
+
   // Public Maya AI provider availability (NEVER exposes API keys)
   app.get('/api/maya/config', (_req, res) => {
     const openaiConfigured = Boolean(getOpenAiApiKey());
-    const geminiConfigured = Boolean(getGeminiClient());
+    const geminiConfigured = Boolean(getGeminiApiKey());
     res.json({
       openaiConfigured,
       geminiConfigured,
@@ -267,230 +675,14 @@ async function startServer() {
     });
   });
 
-  // Public payment gateway configuration (NEVER exposes secret keys)
+  // Public official payment configuration (UPI QR + UPI Number + Bikaner Cash)
   app.get('/api/payments/config', (_req, res) => {
-    const creds = getRazorpayCredentials();
     res.json({
-      razorpayEnabled: creds.enabled,
-      mode: creds.mode,
-      keyId: creds.enabled ? creds.keyId : null,
       upiId: '8000540156@YBL',
+      upiNumber: '8000540156',
+      cashEligibleCity: 'Bikaner',
+      cashEligiblePincodePrefix: '334',
       currency: 'INR',
-    });
-  });
-
-  // Server-side Razorpay Order creation
-  app.post(
-    '/api/payments/razorpay/create-order',
-    apiRateLimiter(20),
-    async (req: Request, res: Response) => {
-      const creds = getRazorpayCredentials();
-      if (!creds.enabled) {
-        res.status(503).json({
-          error:
-            'Razorpay live/test credentials are not configured on the server yet. Configure RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings > Secrets, or use UPI QR (8000540156@YBL) / Cash.',
-          mode: 'unconfigured',
-        });
-        return;
-      }
-
-      const body = req.body as {
-        amountInr?: unknown;
-        orderCode?: unknown;
-        orderId?: unknown;
-        customerName?: unknown;
-      };
-      const amountInr = Number(body?.amountInr);
-      const orderCode = typeof body?.orderCode === 'string' ? body.orderCode.trim() : '';
-      const orderId = typeof body?.orderId === 'string' ? body.orderId.trim() : '';
-
-      if (
-        !Number.isFinite(amountInr) ||
-        amountInr < 1 ||
-        amountInr > 1_000_000 ||
-        !/^[A-Z0-9\-]{4,32}$/.test(orderCode)
-      ) {
-        res.status(400).json({
-          error: 'Invalid payment amount or FIXBYTE order code.',
-        });
-        return;
-      }
-
-      const amountPaise = Math.round(amountInr * 100);
-      const authHeader = Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64');
-
-      try {
-        const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
-          method: 'POST',
-          headers: {
-            Authorization: `Basic ${authHeader}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            amount: amountPaise,
-            currency: 'INR',
-            receipt: orderCode,
-            notes: {
-              fixbyteOrderId: orderId.slice(0, 64),
-              fixbyteOrderCode: orderCode,
-              customerName:
-                typeof body?.customerName === 'string'
-                  ? body.customerName.trim().slice(0, 80)
-                  : '',
-            },
-          }),
-        });
-
-        const rzpJson = (await rzpRes.json()) as {
-          id?: string;
-          amount?: number;
-          currency?: string;
-          error?: { description?: string };
-        };
-
-        if (!rzpRes.ok || !rzpJson.id) {
-          console.error('Razorpay order creation failed:', rzpJson);
-          res.status(502).json({
-            error:
-              rzpJson?.error?.description ||
-              'Could not create Razorpay order. Please verify your Razorpay credentials.',
-          });
-          return;
-        }
-
-        res.json({
-          razorpayOrderId: rzpJson.id,
-          amountPaise: rzpJson.amount ?? amountPaise,
-          currency: rzpJson.currency ?? 'INR',
-          keyId: creds.keyId,
-          mode: creds.mode,
-        });
-      } catch (err) {
-        console.error('Razorpay network error:', err);
-        res.status(502).json({
-          error: 'Failed to connect to Razorpay gateway. Please try again.',
-        });
-      }
-    },
-  );
-
-  // Server-side Razorpay Payment Signature Verification with duplicate protection
-  app.post(
-    '/api/payments/razorpay/verify',
-    apiRateLimiter(30),
-    (req: Request, res: Response) => {
-      const creds = getRazorpayCredentials();
-      if (!creds.enabled) {
-        res.status(503).json({
-          verified: false,
-          error: 'Razorpay secret is not configured on the server.',
-        });
-        return;
-      }
-
-      const body = req.body as {
-        razorpay_order_id?: unknown;
-        razorpay_payment_id?: unknown;
-        razorpay_signature?: unknown;
-      };
-
-      const razorpayOrderId =
-        typeof body?.razorpay_order_id === 'string' ? body.razorpay_order_id.trim() : '';
-      const razorpayPaymentId =
-        typeof body?.razorpay_payment_id === 'string' ? body.razorpay_payment_id.trim() : '';
-      const razorpaySignature =
-        typeof body?.razorpay_signature === 'string' ? body.razorpay_signature.trim() : '';
-
-      if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
-        res.status(400).json({
-          verified: false,
-          error: 'Missing Razorpay order ID, payment ID, or signature.',
-        });
-        return;
-      }
-
-      if (processedPaymentIds.has(razorpayPaymentId)) {
-        res.json({
-          verified: true,
-          duplicate: true,
-          razorpayOrderId,
-          razorpayPaymentId,
-          message: 'Payment was already verified earlier (idempotent replay protected).',
-        });
-        return;
-      }
-
-      const valid = verifyRazorpayPaymentSignature({
-        razorpayOrderId,
-        razorpayPaymentId,
-        razorpaySignature,
-        keySecret: creds.keySecret,
-      });
-
-      if (!valid) {
-        res.status(400).json({
-          verified: false,
-          error: 'Invalid Razorpay payment signature. Payment NOT confirmed.',
-        });
-        return;
-      }
-
-      processedPaymentIds.add(razorpayPaymentId);
-      res.json({
-        verified: true,
-        duplicate: false,
-        razorpayOrderId,
-        razorpayPaymentId,
-        mode: creds.mode,
-        verifiedAt: new Date().toISOString(),
-      });
-    },
-  );
-
-  // Server-side Razorpay Webhook Handler with HMAC-SHA256 & Event Deduplication
-  app.post('/api/payments/razorpay/webhook', (req: Request, res: Response) => {
-    const creds = getRazorpayCredentials();
-    if (!creds.webhookSecret) {
-      res.status(503).json({ error: 'Razorpay webhook secret not configured.' });
-      return;
-    }
-
-    const signatureHeader = String(req.headers['x-razorpay-signature'] ?? '');
-    const eventId = String(req.headers['x-razorpay-event-id'] ?? '');
-    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody ?? Buffer.from('');
-
-    const valid = verifyRazorpayWebhookSignature({
-      rawBody,
-      signatureHeader,
-      webhookSecret: creds.webhookSecret,
-    });
-
-    if (!valid) {
-      res.status(400).json({ error: 'Invalid webhook signature.' });
-      return;
-    }
-
-    if (eventId && processedWebhookEventIds.has(eventId)) {
-      res.json({ received: true, duplicate: true });
-      return;
-    }
-    if (eventId) {
-      processedWebhookEventIds.add(eventId);
-    }
-
-    const payload = req.body as {
-      event?: string;
-      payload?: { payment?: { entity?: { id?: string; order_id?: string; status?: string } } };
-    };
-    const paymentEntity = payload?.payload?.payment?.entity;
-    if (paymentEntity?.id && (payload.event === 'payment.captured' || payload.event === 'order.paid')) {
-      processedPaymentIds.add(paymentEntity.id);
-    }
-
-    res.json({
-      received: true,
-      event: payload?.event ?? 'unknown',
-      duplicate: false,
     });
   });
 
@@ -508,7 +700,7 @@ async function startServer() {
       websitePackages?: { name?: string; startingPrice?: number; includedPages?: number }[];
       faqs?: { question?: string; answer?: string }[];
       mayaConfig?: {
-        provider?: 'openai' | 'gemini';
+        provider?: 'auto' | 'openai' | 'gemini';
         model?: string;
         dailyLimitPerUser?: number;
         customInstructions?: string;
@@ -530,6 +722,7 @@ async function startServer() {
     const quota = consumeMayaDailyQuota(ip, dailyLimit);
     if (!quota.allowed) {
       res.status(429).json({
+        code: 'RATE_LIMIT',
         error: `Daily Maya AI usage limit (${dailyLimit} messages/day) reached. Please create a support ticket or reach FIXBYTE INDIA on WhatsApp at 7357204736.`,
       });
       return;
@@ -537,12 +730,13 @@ async function startServer() {
 
     const openaiKey = getOpenAiApiKey();
     const geminiClient = getGeminiClient();
-    const preferredProvider = body?.mayaConfig?.provider ?? 'openai';
+    const preferredProvider = body?.mayaConfig?.provider ?? 'auto';
 
     if (!openaiKey && !geminiClient) {
       res.status(503).json({
+        code: 'AI_KEY_MISSING',
         error:
-          'Maya AI requires OPENAI_API_KEY (or GEMINI_API_KEY fallback) configured in Settings > Secrets. You can still browse approved FAQs, create a support ticket, or contact 7357204736.',
+          'Maya AI server key is not configured yet. Please add GEMINI_API_KEY or OPENAI_API_KEY in AI Studio Settings > Secrets. Meanwhile, matching official FIXBYTE FAQs are shown below.',
       });
       return;
     }
@@ -616,46 +810,40 @@ async function startServer() {
       customerOrders: safeOrders,
     });
 
-    const useOpenAi = Boolean(openaiKey && (preferredProvider === 'openai' || !geminiClient));
+    const requestedOpenAiModel =
+      typeof body?.mayaConfig?.model === 'string' &&
+      (SUPPORTED_OPENAI_MODELS as readonly string[]).includes(body.mayaConfig.model)
+        ? body.mayaConfig.model
+        : process.env.OPENAI_DEFAULT_MODEL?.trim() || 'gpt-4o-mini';
 
-    try {
-      if (useOpenAi && openaiKey) {
-        const requestedModel =
-          typeof body?.mayaConfig?.model === 'string' &&
-          (SUPPORTED_OPENAI_MODELS as readonly string[]).includes(body.mayaConfig.model)
-            ? body.mayaConfig.model
-            : process.env.OPENAI_DEFAULT_MODEL?.trim() || 'gpt-4o-mini';
-
-        const reply = await callOpenAiChat({
+    const runOpenAi = async (): Promise<{ reply: string; provider: 'openai'; model: string }> => {
+      if (!openaiKey) throw new Error('OpenAI key unavailable');
+      const reply = await withOneTransientRetry(() =>
+        callOpenAiChat({
           apiKey: openaiKey,
-          model: requestedModel,
+          model: requestedOpenAiModel,
           systemPrompt: systemInstruction,
           messages: safeHistory,
           userMessage: message,
-        });
+        }),
+      );
+      return { reply, provider: 'openai', model: requestedOpenAiModel };
+    };
 
-        res.json({
-          reply,
-          provider: 'openai',
-          model: requestedModel,
-          usageToday: quota.used,
-          dailyLimit,
-        });
-        return;
-      }
+    const runGemini = async (): Promise<{ reply: string; provider: 'gemini'; model: string }> => {
+      if (!geminiClient) throw new Error('Gemini key unavailable');
+      const conversationPrompt =
+        safeHistory.length > 0
+          ? [
+              'Recent conversation:',
+              ...safeHistory.map(
+                (turn) => `${turn.role === 'user' ? 'Customer' : 'Maya'}: ${turn.content}`,
+              ),
+              `Customer: ${message}`,
+            ].join('\n')
+          : message;
 
-      if (geminiClient) {
-        const conversationPrompt =
-          safeHistory.length > 0
-            ? [
-                'Recent conversation:',
-                ...safeHistory.map(
-                  (turn) => `${turn.role === 'user' ? 'Customer' : 'Maya'}: ${turn.content}`,
-                ),
-                `Customer: ${message}`,
-              ].join('\n')
-            : message;
-
+      const reply = await withOneTransientRetry(async () => {
         const response = await geminiClient.models.generateContent({
           model: 'gemini-4-hydrogen',
           contents: conversationPrompt,
@@ -664,51 +852,81 @@ async function startServer() {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
         });
+        const text = response.text?.trim();
+        if (!text) throw new Error('Gemini returned an empty response.');
+        return text;
+      });
+      return { reply, provider: 'gemini', model: 'gemini-4-hydrogen' };
+    };
 
-        const reply = response.text?.trim();
-        if (!reply) {
-          res.status(502).json({
-            error: 'Maya could not generate a reply right now. Please try again in a moment.',
-          });
-          return;
-        }
+    // Determine ordered execution chain with automatic failover
+    const providersToTry: ('openai' | 'gemini')[] = [];
+    if (preferredProvider === 'openai') {
+      if (openaiKey) providersToTry.push('openai');
+      if (geminiClient) providersToTry.push('gemini');
+    } else {
+      // 'auto' or 'gemini': prefer Gemini first when available, fail over seamlessly to OpenAI
+      if (geminiClient) providersToTry.push('gemini');
+      if (openaiKey) providersToTry.push('openai');
+    }
 
+    let lastError: unknown = null;
+    for (const provider of providersToTry) {
+      try {
+        const result = provider === 'openai' ? await runOpenAi() : await runGemini();
         res.json({
-          reply,
-          provider: 'gemini',
-          model: 'gemini-4-hydrogen',
+          reply: result.reply,
+          provider: result.provider,
+          model: result.model,
           usageToday: quota.used,
           dailyLimit,
         });
         return;
+      } catch (err) {
+        console.error(`Maya AI (${provider}) failed, checking failover:`, err);
+        lastError = err;
       }
-    } catch (error) {
-      console.error('Maya AI API error:', error);
-      const errMsg = error instanceof Error ? error.message : String(error);
-      const status = (error as { status?: number })?.status;
-      if (
-        status === 401 ||
-        errMsg.includes('API_KEY_INVALID') ||
-        errMsg.includes('Incorrect API key')
-      ) {
-        res.status(502).json({
-          error:
-            'AI API key authentication failed on the server. Please verify OPENAI_API_KEY in Settings > Secrets.',
-        });
-        return;
-      }
-      if (status === 429 || errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('Rate limit')) {
-        res.status(429).json({
-          error:
-            'Maya AI is temporarily busy due to API rate limits. Please try again shortly or WhatsApp 7357204736.',
-        });
-        return;
-      }
-      res.status(500).json({
-        error:
-          'Unable to reach Maya AI right now. You can create a support ticket or contact FIXBYTE INDIA at 7357204736.',
-      });
     }
+
+    const errMsg = lastError instanceof Error ? lastError.message : String(lastError ?? '');
+    const errCode = (lastError as { code?: string })?.code;
+    const status = (lastError as { status?: number })?.status;
+    if (
+      status === 401 ||
+      errMsg.includes('API_KEY_INVALID') ||
+      errMsg.includes('Incorrect API key')
+    ) {
+      res.status(502).json({
+        code: 'AI_UPSTREAM_ERROR',
+        error:
+          'AI API key authentication failed on the server. Please verify GEMINI_API_KEY or OPENAI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+    if (
+      errCode === 'insufficient_quota' ||
+      errMsg.toLowerCase().includes('exceeded your current quota')
+    ) {
+      res.status(502).json({
+        code: 'AI_QUOTA_EXCEEDED',
+        error:
+          'Live OpenAI API quota is exhausted on OPENAI_API_KEY. Add OpenAI billing credits or set GEMINI_API_KEY in Settings > Secrets for live AI replies.',
+      });
+      return;
+    }
+    if (status === 429 || errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('Rate limit')) {
+      res.status(429).json({
+        code: 'RATE_LIMIT',
+        error:
+          'Maya live AI is temporarily rate-limited by the upstream provider. Please retry shortly or WhatsApp 7357204736.',
+      });
+      return;
+    }
+    res.status(502).json({
+      code: 'AI_UPSTREAM_ERROR',
+      error:
+        'Unable to reach live Maya AI right now. Review the verified FIXBYTE answer below, create a support ticket, or WhatsApp 7357204736.',
+    });
   });
 
   // AI Scope & Package Recommender Endpoint (Click-to-Customise Builder AI Feature)
@@ -762,42 +980,55 @@ async function startServer() {
   "rationale": string (2 concise sentences explaining why this FIXBYTE INDIA feature set fits)
 }`;
 
-    try {
-      let rawText = '';
-      if (openaiKey) {
-        rawText = await callOpenAiChat({
-          apiKey: openaiKey,
-          model: process.env.OPENAI_DEFAULT_MODEL?.trim() || 'gpt-4o-mini',
-          systemPrompt: `You are FIXBYTE INDIA's senior solutions architect. ${schemaPrompt}`,
-          messages: [],
-          userMessage: `Business requirement (${targetTrack}): ${businessIdea}`,
-          maxTokens: 350,
-          jsonMode: true,
-        });
-      } else if (geminiClient) {
-        const response = await geminiClient.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `Business requirement (${targetTrack}): ${businessIdea}`,
-          config: {
-            systemInstruction: `You are FIXBYTE INDIA's senior solutions architect. ${schemaPrompt}`,
-            responseMimeType: 'application/json',
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        });
-        rawText = response.text?.trim() || '';
-      }
+    const attempts: ('openai' | 'gemini')[] = [];
+    if (openaiKey) attempts.push('openai');
+    if (geminiClient) attempts.push('gemini');
 
-      const parsed = JSON.parse(rawText);
-      res.json({
-        recommendation: parsed,
-        provider: openaiKey ? 'openai' : 'gemini',
-      });
-    } catch (err) {
-      console.error('AI Scope Recommender error:', err);
-      res.status(502).json({
-        error: 'Could not generate an AI scope recommendation right now. Please select options manually or retry.',
-      });
+    for (const provider of attempts) {
+      try {
+        let rawText = '';
+        if (provider === 'openai' && openaiKey) {
+          rawText = await withOneTransientRetry(() =>
+            callOpenAiChat({
+              apiKey: openaiKey,
+              model: process.env.OPENAI_DEFAULT_MODEL?.trim() || 'gpt-4o-mini',
+              systemPrompt: `You are FIXBYTE INDIA's senior solutions architect. ${schemaPrompt}`,
+              messages: [],
+              userMessage: `Business requirement (${targetTrack}): ${businessIdea}`,
+              maxTokens: 350,
+              jsonMode: true,
+            }),
+          );
+        } else if (provider === 'gemini' && geminiClient) {
+          rawText = await withOneTransientRetry(async () => {
+            const response = await geminiClient.models.generateContent({
+              model: 'gemini-4-hydrogen',
+              contents: `Business requirement (${targetTrack}): ${businessIdea}`,
+              config: {
+                systemInstruction: `You are FIXBYTE INDIA's senior solutions architect. ${schemaPrompt}`,
+                responseMimeType: 'application/json',
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              },
+            });
+            return response.text?.trim() || '';
+          });
+        }
+
+        const parsed = JSON.parse(rawText);
+        res.json({
+          recommendation: parsed,
+          provider,
+        });
+        return;
+      } catch (err) {
+        console.error(`AI Scope Recommender (${provider}) failed:`, err);
+      }
     }
+
+    res.status(502).json({
+      error:
+        'Could not generate an AI scope recommendation right now. Please select options manually or verify your server AI key in Settings > Secrets.',
+    });
   });
 
   if (!isProduction) {

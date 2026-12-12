@@ -47,18 +47,13 @@ interface OrdersSectionProps {
   onSignIn: () => void;
   onSignOut: () => void;
   onBookNew: () => void;
-  onOpenAdminDesk: () => void;
+  onOpenMaya: () => void;
   onSubmitPaymentReference: (
     order: BookingOrder,
     referenceNumber: string,
     notes: string,
     screenshotLabel?: string,
   ) => Promise<void>;
-  onRazorpayVerified: (payload: {
-    order: BookingOrder;
-    razorpayOrderId: string;
-    razorpayPaymentId: string;
-  }) => Promise<void>;
   onAddRevisionRequest: (orderId: string, message: string) => void;
   onAddReview: (payload: {
     customerName: string;
@@ -119,9 +114,8 @@ export function OrdersSection({
   onSignIn,
   onSignOut,
   onBookNew,
-  onOpenAdminDesk,
+  onOpenMaya,
   onSubmitPaymentReference,
-  onRazorpayVerified,
   onAddRevisionRequest,
   onAddReview,
 }: OrdersSectionProps) {
@@ -194,11 +188,12 @@ export function OrdersSection({
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="max-w-2xl">
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">
-            My Orders &amp; Project Tracking
+            My Projects &amp; Order Tracking
           </h1>
           <p className="mt-1 text-sm sm:text-base text-slate-600">
-            Track 12-stage order progress, pay via Razorpay or official UPI QR (
-            {BRAND_CONTACT.upiId}), submit UTR references, request revisions, and view invoices.
+            Track 12-stage project progress, pay online via official UPI QR ({BRAND_CONTACT.upiId})
+            or UPI Number ({BRAND_CONTACT.upiNumber}), submit UTR references, request revisions, and
+            download invoices.
           </p>
         </div>
 
@@ -272,17 +267,17 @@ export function OrdersSection({
 
         <div className="p-4 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-4 text-xs">
           <div className="min-w-0">
-            <p className="font-bold text-slate-900">Order Confirmation Workflow</p>
+            <p className="font-bold text-slate-900">Order Review &amp; Assistance</p>
             <p className="text-slate-600">
-              New requests show Request Received until accepted by Admin in the Web Admin Desk.
+              New requests show Request Received until reviewed and confirmed by FIXBYTE INDIA.
             </p>
           </div>
           <button
             type="button"
-            onClick={onOpenAdminDesk}
+            onClick={onOpenMaya}
             className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-800 font-semibold hover:border-blue-400 hover:text-blue-700 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Open Admin Desk
+            Ask Maya Help
           </button>
         </div>
       </div>
@@ -487,6 +482,14 @@ export function OrdersSection({
                       <span>
                         Customer: <strong className="text-slate-900">{order.customerName}</strong>
                       </span>
+                      {(order.address || order.pincode) && (
+                        <span>
+                          Location:{' '}
+                          <strong className="text-slate-900">
+                            {[order.address, order.pincode].filter(Boolean).join(' — ')}
+                          </strong>
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-3">
@@ -538,7 +541,7 @@ export function OrdersSection({
                   </div>
                 </div>
 
-                {/* Expandable Details, Payment QR / Razorpay, & Revisions */}
+                {/* Expandable Details, Online UPI QR, & Revisions */}
                 {isExpanded && (
                   <div className="border-t border-slate-200 bg-slate-50/70 p-5 sm:p-6 space-y-6">
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -632,9 +635,9 @@ export function OrdersSection({
                         </div>
                       </div>
 
-                      {/* Right Column: Razorpay / Official UPI QR & Manual UTR Verification */}
+                      {/* Right Column: Official UPI QR / UPI Number & Manual UTR Verification */}
                       <div className="space-y-5 lg:border-l lg:border-slate-200 lg:pl-6">
-                        <UpiQrCard order={order} onRazorpayVerified={onRazorpayVerified} compact />
+                        <UpiQrCard order={order} compact />
 
                         {canSubmitRef && (
                           <form
@@ -736,13 +739,8 @@ export function OrdersSection({
                               aria-hidden="true"
                             />
                             <span>
-                              Payment verified
-                              {order.razorpayPaymentId
-                                ? ` via Razorpay (${order.razorpayPaymentId})`
-                                : order.paymentReference
-                                  ? ` by Admin (Ref: ${order.paymentReference})`
-                                  : ''}
-                              .
+                              Payment verified by FIXBYTE INDIA Admin
+                              {order.paymentReference ? ` (Ref: ${order.paymentReference})` : ''}.
                             </span>
                           </div>
                         )}
@@ -876,7 +874,8 @@ export function OrdersSection({
 
             {reviewThanks ? (
               <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
-                Thank you! Your review is now displayed on the FIXBYTE INDIA storefront.
+                Thank you for sharing genuine feedback! Your review has been sent to FIXBYTE INDIA
+                Admin for approval before appearing on our Home Dashboard.
               </div>
             ) : (
               <form

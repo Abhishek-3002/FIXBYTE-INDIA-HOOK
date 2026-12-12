@@ -1,23 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import { calculateQuotation, formatINR } from './pricing.ts';
 import {
-  normalizeIndianMobile,
+  checkBikanerCashEligibility,
   isValidIndianMobile,
+  isValidIndianPincode,
+  normalizeIndianMobile,
   validateBookingInput,
   validatePaymentReference,
   validateSupportTicket,
 } from './validation.ts';
 import { buildQuotationWhatsAppUrl } from './whatsapp.ts';
-import {
-  computeRazorpayPaymentSignature,
-  detectRazorpayMode,
-  verifyRazorpayPaymentSignature,
-  verifyRazorpayWebhookSignature,
-} from './razorpayCrypto.ts';
 import { buildUpiPaymentUri } from './upiQr.ts';
-import { DEFAULT_COUPONS, SERVICES_CATALOG, STANDARD_FUNCTIONS } from '../data/catalog.ts';
+import {
+  BRAND_CONTACT,
+  DEFAULT_COUPONS,
+  DEFAULT_PORTFOLIO_ITEMS,
+  SERVICES_CATALOG,
+  STANDARD_FUNCTIONS,
+} from '../data/catalog.ts';
+import { DEMO_REVIEWS } from '../data/demoData.ts';
 import {
   DEFAULT_WEBSITE_FEATURES,
   DEFAULT_WEBSITE_PACKAGES,
@@ -72,7 +74,6 @@ test('Website Development Packages (₹1,499 / ₹2,999 / ₹5,999 / ₹9,999+) 
   assert.equal(basic.estimatedTotal, 1499);
   assert.equal(basic.requiresFinalQuote, false);
 
-  // Basic + 2 extra pages (₹600) + Booking System (₹1,500) + Hosting (separate quote, ₹0 added silently)
   const basicCustom = calculateWebsiteEstimate({
     packageId: 'basic',
     websiteType: 'Medical',
@@ -93,7 +94,6 @@ test('Website Development Packages (₹1,499 / ₹2,999 / ₹5,999 / ₹9,999+) 
   assert.equal(basicCustom.separateQuoteFeatures.length, 1);
   assert.equal(basicCustom.requiresFinalQuote, true);
 
-  // Professional ₹2,999 includes SEO Setup & Google Maps without double-charging
   const pro = calculateWebsiteEstimate({
     packageId: 'professional',
     websiteType: 'Restaurant',
@@ -104,7 +104,6 @@ test('Website Development Packages (₹1,499 / ₹2,999 / ₹5,999 / ₹9,999+) 
   assert.equal(pro.paidAddonsTotal, 0);
   assert.equal(pro.estimatedTotal, 2999);
 
-  // Premium ₹5,999 & Advanced Custom ₹9,999+
   const premium = calculateWebsiteEstimate({
     packageId: 'premium',
     websiteType: 'E-commerce',
@@ -134,96 +133,107 @@ test('Admin-edited pricing config and coupon discount apply dynamically', () => 
       includedFunctionsLimit: 5,
       extraFunctionPrice: 600,
     },
-    coupon: DEFAULT_COUPONS[0], // FIXBYTE10: 10% up to ₹1,000
+    coupon: DEFAULT_COUPONS[0],
   });
-  // Base 4500 + (2 * 600 = 1200) = 5700 subtotal; 10% = 570 discount -> 5130
   assert.equal(customEstimate.subtotal, 5700);
   assert.equal(customEstimate.discountAmount, 570);
   assert.equal(customEstimate.estimatedTotal, 5130);
 });
 
-test('Razorpay payment signature verification accepts valid HMAC-SHA256 and rejects tampered signatures', () => {
-  const secret = 'test_secret_key_for_unit_test';
-  const orderId = 'order_Q1234567890';
-  const paymentId = 'pay_Q0987654321';
-  const validSig = computeRazorpayPaymentSignature(orderId, paymentId, secret);
+test('Bikaner cash eligibility strictly allows 334xxx pincodes and blocks non-Bikaner locations', () => {
+  assert.equal(isValidIndianPincode('334001'), true);
+  assert.equal(isValidIndianPincode('000000'), false);
+  assert.equal(isValidIndianPincode('3340'), false);
 
-  assert.equal(
-    verifyRazorpayPaymentSignature({
-      razorpayOrderId: orderId,
-      razorpayPaymentId: paymentId,
-      razorpaySignature: validSig,
-      keySecret: secret,
-    }),
-    true,
-  );
+  const bikanerMain = checkBikanerCashEligibility('Station Road, Bikaner', '334001');
+  assert.equal(bikanerMain.eligible, true);
+  assert.equal(bikanerMain.hasCompletePincode, true);
 
-  assert.equal(
-    verifyRazorpayPaymentSignature({
-      razorpayOrderId: orderId,
-      razorpayPaymentId: paymentId,
-      razorpaySignature: validSig.replace(/.$/, validSig.endsWith('a') ? 'b' : 'a'),
-      keySecret: secret,
-    }),
-    false,
-  );
+  const bikanerSub = checkBikanerCashEligibility('Rani Bazar, Bikaner', '334006');
+  assert.equal(bikanerSub.eligible, true);
+
+  const jaipur = checkBikanerCashEligibility('MI Road, Jaipur', '302001');
+  assert.equal(jaipur.eligible, false);
+  assert.equal(jaipur.hasCompletePincode, true);
+
+  // Even if address mentions Bikaner, a non-334 pincode must block Cash
+  const spoofAttempt = checkBikanerCashEligibility('Bikaner Road, Delhi', '110001');
+  assert.equal(spoofAttempt.eligible, false);
 });
 
-test('Razorpay webhook signature verification and test/live mode detection work accurately', () => {
-  const webhookSecret = 'whsec_test_12345';
-  const payload = JSON.stringify({ event: 'payment.captured', id: 'evt_1' });
-  const sig = crypto.createHmac('sha256', webhookSecret).update(payload).digest('hex');
-
-  assert.equal(
-    verifyRazorpayWebhookSignature({
-      rawBody: payload,
-      signatureHeader: sig,
-      webhookSecret,
-    }),
+test('Booking validation allows Cash in Bikaner (334001), blocks Cash outside Bikaner, and allows Online UPI everywhere', () => {
+  const bikanerCash = validateBookingInput(
+    {
+      serviceId: 'android_app',
+      projectName: 'Bikaner Sweets App',
+      requirements: 'Need an Android app for local sweets orders, delivery slots, and tracking.',
+      selectedFunctions: fnIds(6),
+      customerName: 'Rajesh Sharma',
+      mobile: '+91 9876543210',
+      address: 'Kote Gate, Bikaner, Rajasthan',
+      pincode: '334001',
+      paymentMethod: 'cash',
+    },
     true,
   );
-  assert.equal(
-    verifyRazorpayWebhookSignature({
-      rawBody: payload,
-      signatureHeader: '0'.repeat(64),
-      webhookSecret,
-    }),
-    false,
-  );
+  assert.equal(bikanerCash.valid, true);
+  assert.equal(bikanerCash.normalizedPincode, '334001');
 
-  assert.equal(detectRazorpayMode('rzp_test_abc123'), 'test');
-  assert.equal(detectRazorpayMode('rzp_live_xyz999'), 'live');
-  assert.equal(detectRazorpayMode(''), 'unconfigured');
+  const jaipurCash = validateBookingInput(
+    {
+      serviceId: 'android_app',
+      projectName: 'Jaipur Mart App',
+      requirements: 'Need an Android app for local grocery orders, customer profiles, and tracking.',
+      selectedFunctions: fnIds(6),
+      customerName: 'Rajesh Sharma',
+      mobile: '+91 9876543210',
+      address: 'Vaishali Nagar, Jaipur',
+      pincode: '302001',
+      paymentMethod: 'cash',
+    },
+    true,
+  );
+  assert.equal(jaipurCash.valid, false);
+  assert.ok(jaipurCash.errors.paymentMethod);
+
+  const jaipurUpi = validateBookingInput(
+    {
+      serviceId: 'android_app',
+      projectName: 'Jaipur Mart App',
+      requirements: 'Need an Android app for local grocery orders, customer profiles, and tracking.',
+      selectedFunctions: fnIds(6),
+      customerName: 'Rajesh Sharma',
+      mobile: '+91 9876543210',
+      address: 'Vaishali Nagar, Jaipur',
+      pincode: '302001',
+      paymentMethod: 'upi',
+    },
+    true,
+  );
+  assert.equal(jaipurUpi.valid, true);
 });
 
-test('UPI QR payment URI encodes official FIXBYTE INDIA UPI ID 8000540156@YBL, INR, and order code', () => {
+test('UPI QR URI encodes official UPI ID 8000540156@YBL and Home Dashboard starts with zero fake reviews', () => {
   const uri = buildUpiPaymentUri({ amountInr: 5500, orderCode: 'FB-2612-8811' });
   assert.ok(uri.startsWith('upi://pay?'));
   assert.ok(uri.includes('pa=8000540156%40YBL'));
   assert.ok(uri.includes('am=5500'));
   assert.ok(uri.includes('cu=INR'));
   assert.ok(uri.includes('tr=FB-2612-8811'));
+  assert.equal(BRAND_CONTACT.upiNumber, '8000540156');
+
+  // Strict honesty: zero fake testimonials by default, and all default portfolio entries explicitly labeled Concept/Demo
+  assert.equal(DEMO_REVIEWS.length, 0);
+  for (const item of DEFAULT_PORTFOLIO_ITEMS) {
+    assert.ok(item.label === 'Concept Design' || item.label === 'Demo Project');
+  }
 });
 
-test('formatINR, mobile validation, booking validation, and WhatsApp URL work cleanly', () => {
+test('formatINR, mobile validation, payment reference, support ticket, and WhatsApp URL work cleanly', () => {
   assert.equal(formatINR(5000), '₹5,000');
   assert.equal(normalizeIndianMobile('+91 73572-04736'), '7357204736');
   assert.equal(isValidIndianMobile('8000540156'), true);
   assert.equal(isValidIndianMobile('1234567890'), false);
-
-  const booking = validateBookingInput(
-    {
-      serviceId: 'android_app',
-      projectName: 'Shree Kirana Customer App',
-      requirements: 'Need an Android app for local grocery orders, customer profiles, and order tracking.',
-      selectedFunctions: fnIds(6),
-      customerName: 'Rajesh Sharma',
-      mobile: '+91 9876543210',
-      paymentMethod: 'razorpay',
-    },
-    true,
-  );
-  assert.equal(booking.valid, true);
   assert.equal(validatePaymentReference('UTR123456789').valid, true);
   assert.equal(validatePaymentReference('12').valid, false);
   assert.equal(

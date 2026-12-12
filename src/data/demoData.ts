@@ -38,6 +38,8 @@ export const DEMO_ORDERS: BookingOrder[] = [
     isCustomQuote: false,
     customerName: 'Vikram Mehta',
     mobile: '9829041122',
+    address: 'Station Road, Bikaner, Rajasthan',
+    pincode: '334001',
     paymentMethod: 'upi',
     paymentStatus: 'verification_submitted',
     projectStatus: 'in_progress',
@@ -82,7 +84,9 @@ export const DEMO_ORDERS: BookingOrder[] = [
     isCustomQuote: false,
     customerName: 'Priya Kulkarni',
     mobile: '9765088231',
-    paymentMethod: 'razorpay',
+    address: 'Kote Gate, Bikaner, Rajasthan',
+    pincode: '334001',
+    paymentMethod: 'cash',
     paymentStatus: 'pending_verification',
     projectStatus: 'request_received',
     paymentReference: '',
@@ -177,32 +181,15 @@ export const DEMO_CALLBACKS: CallbackRequest[] = [
     customerName: 'Priya Kulkarni',
     mobile: '9765088231',
     preferredSlot: 'Tomorrow, 11:00 AM – 1:00 PM IST',
-    topic: 'Separate quotation for Razorpay + OTP login',
+    topic: 'Separate quotation for Online Payments + OTP login',
     status: 'pending',
     createdAt: '2026-12-11T17:10:00.000Z',
   },
 ];
 
-export const DEMO_REVIEWS: CustomerReview[] = [
-  {
-    id: 'rev-demo-1',
-    customerName: 'Ramesh Agarwal · Agarwal Hardware, Jaipur',
-    serviceName: 'Software Development',
-    rating: 5,
-    comment:
-      'Transparent ₹5,000 starting pricing with zero hidden surprises. Our counter billing and stock alerts were ready in 10 days.',
-    createdAt: '2026-11-28T10:00:00.000Z',
-  },
-  {
-    id: 'rev-demo-2',
-    customerName: 'Sneha Joshi · CarePlus Diagnostics, Pune',
-    serviceName: 'Android App Development',
-    rating: 5,
-    comment:
-      'Customers book home sample pickups in seconds and track report status right inside the Android app.',
-    createdAt: '2026-12-03T14:30:00.000Z',
-  },
-];
+// Strictly empty by default: never display invented or unverified testimonials.
+// Genuine customer reviews appear on the Home Dashboard only after Admin approval.
+export const DEMO_REVIEWS: CustomerReview[] = [];
 
 export const DEMO_AUDIT_LOGS: AuditLogEntry[] = [
   {

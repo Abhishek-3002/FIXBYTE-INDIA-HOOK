@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, ExternalLink, ShieldAlert, ShieldCheck } from 'lucide-react';
 import {
   BRAND_CONTACT,
@@ -8,6 +7,7 @@ import {
 import type { PaymentMethod, PaymentRecord, PaymentStatus } from '../types/fixbyte.ts';
 import { formatINR } from '../utils/pricing.ts';
 import { buildGeneralWhatsAppUrl } from '../utils/whatsapp.ts';
+import { UpiQrCard } from './UpiQrCard.tsx';
 
 interface PaymentsSectionProps {
   payments: PaymentRecord[];
@@ -46,21 +46,6 @@ export function PaymentsSection({
   loading,
   onGoToOrders,
 }: PaymentsSectionProps) {
-  const [gatewayMode, setGatewayMode] = useState<'test' | 'live' | 'unconfigured'>('unconfigured');
-
-  useEffect(() => {
-    let active = true;
-    fetch('/api/payments/config')
-      .then((r) => r.json())
-      .then((d: { mode?: 'test' | 'live' | 'unconfigured' }) => {
-        if (active && d.mode) setGatewayMode(d.mode);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
   const verifiedTotal = payments
     .filter((p) => p.status === 'verified')
     .reduce((acc, p) => acc + p.amount, 0);
@@ -77,8 +62,8 @@ export function PaymentsSection({
             Payments &amp; Verification History
           </h1>
           <p className="mt-1 text-sm sm:text-base text-slate-600">
-            Razorpay server-verified online checkout, official static UPI QR ({BRAND_CONTACT.upiId}
-            ), and Cash payment records.
+            Online UPI payments via official QR Code ({BRAND_CONTACT.upiId}) or UPI Number (
+            {BRAND_CONTACT.upiNumber}), plus Bikaner-only Cash payment records.
           </p>
         </div>
         <button
@@ -86,7 +71,7 @@ export function PaymentsSection({
           onClick={onGoToOrders}
           className="px-4 py-2.5 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 transition-colors whitespace-nowrap self-start sm:self-auto cursor-pointer"
         >
-          Pay or Submit UTR on an Order
+          Pay or Submit UTR on a Project
         </button>
       </div>
 
@@ -97,9 +82,7 @@ export function PaymentsSection({
           <p className="mt-1 text-2xl font-extrabold font-mono text-emerald-700 tabular-nums">
             {formatINR(verifiedTotal)}
           </p>
-          <p className="mt-1 text-xs text-slate-600">
-            Razorpay signature verified or Admin confirmed
-          </p>
+          <p className="mt-1 text-xs text-slate-600">Confirmed by FIXBYTE INDIA accounts team</p>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
@@ -108,27 +91,21 @@ export function PaymentsSection({
             {awaitingCount}
           </p>
           <p className="mt-1 text-xs text-slate-600">
-            UPI QR &amp; Cash references are never auto-marked paid
+            UPI &amp; Cash references are never auto-marked paid
           </p>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs text-slate-500">Official UPI QR &amp; Gateway Mode</p>
+          <p className="text-xs text-slate-500">Official Online UPI Details</p>
           <p className="mt-1 text-xl font-extrabold font-mono text-slate-900 tabular-nums">
-            {BRAND_CONTACT.upiId}
+            {BRAND_CONTACT.upiNumber}
           </p>
-          <p className="mt-1 text-xs text-slate-600">
-            Razorpay Gateway:{' '}
-            <strong className="text-slate-900">
-              {gatewayMode === 'live'
-                ? 'Live Mode'
-                : gatewayMode === 'test'
-                  ? 'Test Mode'
-                  : 'Server Keys Pending'}
-            </strong>
-          </p>
+          <p className="mt-1 text-xs text-slate-600 font-mono">{BRAND_CONTACT.upiId}</p>
         </div>
       </div>
+
+      {/* Official UPI QR & UPI Number Quick Pay Card */}
+      <UpiQrCard orderCode="FIXBYTE-PAYMENT" />
 
       {/* Payment History Table */}
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
@@ -151,15 +128,15 @@ export function PaymentsSection({
               No payment records submitted yet
             </p>
             <p className="text-sm text-slate-600 max-w-md mx-auto">
-              Open My Orders to scan the official {BRAND_CONTACT.upiId} UPI QR code, initiate
-              Razorpay checkout, or log a Cash receipt reference.
+              Open My Projects to scan the official UPI QR code ({BRAND_CONTACT.upiId}), pay to UPI
+              Number {BRAND_CONTACT.upiNumber}, or submit a UTR / Bikaner Cash receipt reference.
             </p>
             <button
               type="button"
               onClick={onGoToOrders}
               className="mt-2 inline-flex items-center justify-center px-4 py-2 rounded-xl border border-slate-300 text-sm font-semibold text-slate-800 hover:border-blue-400 hover:text-blue-700 cursor-pointer"
             >
-              Go to My Orders
+              Go to My Projects
             </button>
           </div>
         ) : (
@@ -170,7 +147,7 @@ export function PaymentsSection({
                   <th className="py-3 px-5 whitespace-nowrap">Order / Payment ID</th>
                   <th className="py-3 px-4">Project &amp; Customer</th>
                   <th className="py-3 px-4 whitespace-nowrap">Method</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Ref / Razorpay ID</th>
+                  <th className="py-3 px-4 whitespace-nowrap">UTR / Receipt Ref</th>
                   <th className="py-3 px-4 text-right whitespace-nowrap">Amount (INR)</th>
                   <th className="py-3 px-4 whitespace-nowrap">Verification Status</th>
                   <th className="py-3 px-5 text-right whitespace-nowrap">Date</th>
@@ -194,9 +171,6 @@ export function PaymentsSection({
                     </td>
                     <td className="py-3.5 px-4 font-mono text-xs text-slate-800 whitespace-nowrap">
                       <p>{record.referenceNumber}</p>
-                      {record.razorpayOrderId && (
-                        <p className="text-[10px] text-slate-500">{record.razorpayOrderId}</p>
-                      )}
                       {record.screenshotLabel && (
                         <p className="text-[10px] text-blue-700">Proof: {record.screenshotLabel}</p>
                       )}
@@ -227,12 +201,12 @@ export function PaymentsSection({
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-5 h-5 text-blue-700" aria-hidden="true" />
           <h2 className="text-lg font-bold text-slate-900">
-            Official Payment Modes &amp; Verification Policy
+            Official Payment Modes &amp; Location Policy
           </h2>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {(['razorpay', 'upi', 'cash'] as PaymentMethod[]).map((mode) => {
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {(['upi', 'cash'] as PaymentMethod[]).map((mode) => {
             const detail = PAYMENT_METHOD_DETAILS[mode];
             return (
               <div
@@ -257,8 +231,8 @@ export function PaymentsSection({
 
         <div className="p-4 rounded-xl bg-white border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
           <span>
-            Need to share a payment screenshot or confirm UPI QR transfer to {BRAND_CONTACT.upiId}?
-            Message our accounts desk directly on WhatsApp.
+            Need to share a payment screenshot or confirm UPI transfer to {BRAND_CONTACT.upiId} (
+            {BRAND_CONTACT.upiNumber})? Message our accounts desk on WhatsApp.
           </span>
           <a
             href={buildGeneralWhatsAppUrl(

@@ -36,6 +36,7 @@ service cloud.firestore {
     function isAdmin() {
       return isVerifiedUser() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'hiddenvirus3002@gmail.com' ||
         request.auth.token.email == 'fixbytesupports@gmail.com' ||
         request.auth.token.email == 'tharthreadteam@gmail.com'
       );
@@ -84,9 +85,9 @@ service cloud.firestore {
           'requirements', 'selectedFunctions', 'extraFunctionsCount',
           'separateQuoteAddons', 'basePrice', 'extraFunctionsPrice',
           'discountAmount', 'couponCode', 'estimatedTotal', 'isCustomQuote',
-          'customerName', 'mobile', 'paymentMethod', 'paymentStatus',
-          'projectStatus', 'paymentReference', 'razorpayOrderId',
-          'razorpayPaymentId', 'screenshotLabel', 'createdAt', 'updatedAt'
+          'customerName', 'mobile', 'address', 'pincode', 'paymentMethod',
+          'paymentStatus', 'projectStatus', 'paymentReference',
+          'screenshotLabel', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == expectedOwnerId && isValidId(data.ownerId)
         && data.orderCode is string && data.orderCode.size() >= 4 && data.orderCode.size() <= 32 && data.orderCode.matches('^[A-Z0-9\\-]+$')
@@ -107,12 +108,12 @@ service cloud.firestore {
         && data.isCustomQuote is bool
         && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80
         && data.mobile is string && data.mobile.size() == 10 && data.mobile.matches('^[6-9][0-9]{9}$')
-        && data.paymentMethod is string && data.paymentMethod in ['razorpay', 'upi', 'cash']
+        && (!('address' in data) || (data.address is string && data.address.size() <= 300))
+        && (!('pincode' in data) || (data.pincode is string && data.pincode.size() <= 10))
+        && data.paymentMethod is string && data.paymentMethod in ['upi', 'cash']
         && data.paymentStatus is string && data.paymentStatus in ['pending_verification', 'verification_submitted', 'verified', 'failed', 'rejected']
         && data.projectStatus is string && isValidOrderStatus(data.projectStatus)
         && data.paymentReference is string && data.paymentReference.size() <= 64
-        && (!('razorpayOrderId' in data) || (data.razorpayOrderId is string && data.razorpayOrderId.size() <= 64))
-        && (!('razorpayPaymentId' in data) || (data.razorpayPaymentId is string && data.razorpayPaymentId.size() <= 64))
         && (!('screenshotLabel' in data) || (data.screenshotLabel is string && data.screenshotLabel.size() <= 120))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -126,9 +127,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'orderId', 'orderCode', 'projectName', 'customerName',
-          'amount', 'paymentMethod', 'referenceNumber', 'razorpayOrderId',
-          'razorpayPaymentId', 'screenshotLabel', 'status', 'notes',
-          'createdAt', 'updatedAt'
+          'amount', 'paymentMethod', 'referenceNumber', 'screenshotLabel',
+          'status', 'notes', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == expectedOwnerId && isValidId(data.ownerId)
         && data.orderId is string && isValidId(data.orderId)
@@ -136,10 +136,8 @@ service cloud.firestore {
         && data.projectName is string && data.projectName.size() >= 2 && data.projectName.size() <= 120
         && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80
         && data.amount is int && data.amount >= 0 && data.amount <= 1000000
-        && data.paymentMethod is string && data.paymentMethod in ['razorpay', 'upi', 'cash']
+        && data.paymentMethod is string && data.paymentMethod in ['upi', 'cash']
         && data.referenceNumber is string && data.referenceNumber.size() >= 6 && data.referenceNumber.size() <= 64 && data.referenceNumber.matches('^[a-zA-Z0-9\\-_/]+$')
-        && (!('razorpayOrderId' in data) || (data.razorpayOrderId is string && data.razorpayOrderId.size() <= 64))
-        && (!('razorpayPaymentId' in data) || (data.razorpayPaymentId is string && data.razorpayPaymentId.size() <= 64))
         && (!('screenshotLabel' in data) || (data.screenshotLabel is string && data.screenshotLabel.size() <= 120))
         && data.status is string && data.status in ['pending_verification', 'verification_submitted', 'verified', 'failed', 'rejected']
         && data.notes is string && data.notes.size() <= 300
@@ -248,7 +246,7 @@ service cloud.firestore {
           // Action: Admin accepts/rejects order, updates status across 12 states, or verifies payment
           (
             isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'projectStatus', 'paymentReference', 'razorpayOrderId', 'razorpayPaymentId', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'projectStatus', 'paymentReference', 'updatedAt'])
           )
         );
       allow delete: if false;

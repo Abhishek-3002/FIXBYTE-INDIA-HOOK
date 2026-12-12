@@ -16,7 +16,7 @@
     },
     "Order": {
       "title": "Service Booking Order",
-      "description": "Customer software, Android app, or digital service order request with dynamic estimate, 12-stage lifecycle, and Razorpay/UPI QR/Cash verification.",
+      "description": "Customer software, Android app, or digital service order request with dynamic estimate, 12-stage lifecycle, and Online UPI / Bikaner-only Cash verification.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -36,7 +36,9 @@
         "isCustomQuote": { "type": "boolean" },
         "customerName": { "type": "string", "minLength": 2, "maxLength": 80 },
         "mobile": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[6-9][0-9]{9}$" },
-        "paymentMethod": { "type": "string", "enum": ["razorpay", "upi", "cash"] },
+        "address": { "type": "string", "maxLength": 300 },
+        "pincode": { "type": "string", "maxLength": 10 },
+        "paymentMethod": { "type": "string", "enum": ["upi", "cash"] },
         "paymentStatus": {
           "type": "string",
           "enum": ["pending_verification", "verification_submitted", "verified", "failed", "rejected"]
@@ -59,8 +61,6 @@
           ]
         },
         "paymentReference": { "type": "string", "maxLength": 64 },
-        "razorpayOrderId": { "type": "string", "maxLength": 64 },
-        "razorpayPaymentId": { "type": "string", "maxLength": 64 },
         "screenshotLabel": { "type": "string", "maxLength": 120 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -93,7 +93,7 @@
     },
     "PaymentRecord": {
       "title": "Payment Record",
-      "description": "Razorpay, static UPI QR (8000540156@YBL), or Cash payment record with strict verification status.",
+      "description": "Official UPI QR / UPI Number (8000540156@YBL / 8000540156) or Bikaner-only Cash payment record with strict verification status.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -102,10 +102,8 @@
         "projectName": { "type": "string", "minLength": 2, "maxLength": 120 },
         "customerName": { "type": "string", "minLength": 2, "maxLength": 80 },
         "amount": { "type": "integer" },
-        "paymentMethod": { "type": "string", "enum": ["razorpay", "upi", "cash"] },
+        "paymentMethod": { "type": "string", "enum": ["upi", "cash"] },
         "referenceNumber": { "type": "string", "minLength": 6, "maxLength": 64, "pattern": "^[A-Za-z0-9\\-_/]+$" },
-        "razorpayOrderId": { "type": "string", "maxLength": 64 },
-        "razorpayPaymentId": { "type": "string", "maxLength": 64 },
         "screenshotLabel": { "type": "string", "maxLength": 120 },
         "status": {
           "type": "string",
@@ -196,7 +194,7 @@
     },
     "/payments/{paymentId}": {
       "schema": { "$ref": "#/entities/PaymentRecord" },
-      "description": "Razorpay, static UPI QR, and Cash payment records linked to customer orders."
+      "description": "Official UPI QR / UPI Number and Bikaner-only Cash payment records linked to customer orders."
     },
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/NotificationItem" },
