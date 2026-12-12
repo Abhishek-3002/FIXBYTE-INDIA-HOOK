@@ -1,0 +1,324 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // Trusted Admin check: strictly checks server-provisioned /admins/{uid} role doc
+    // or verified owner bootstrap account; email string alone without email_verified NEVER grants access.
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'fixbytesupports@gmail.com' ||
+        request.auth.token.email == 'tharthreadteam@gmail.com'
+      );
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data, expectedUid) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'mobile', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'mobile', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == expectedUid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.mobile is string && data.mobile.size() <= 15
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderStatus(st) {
+      return st in [
+        'request_received',
+        'under_review',
+        'confirmed',
+        'advance_pending',
+        'work_started',
+        'in_progress',
+        'review',
+        'revision',
+        'completed',
+        'delivered',
+        'cancelled',
+        'refunded'
+      ];
+    }
+
+    function isValidOrder(data, expectedOwnerId) {
+      return data.keys().hasAll([
+          'ownerId', 'orderCode', 'serviceId', 'serviceName', 'projectName',
+          'requirements', 'selectedFunctions', 'extraFunctionsCount',
+          'separateQuoteAddons', 'basePrice', 'extraFunctionsPrice',
+          'discountAmount', 'couponCode', 'estimatedTotal', 'isCustomQuote',
+          'customerName', 'mobile', 'paymentMethod', 'paymentStatus',
+          'projectStatus', 'paymentReference', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'orderCode', 'serviceId', 'serviceName', 'projectName',
+          'requirements', 'selectedFunctions', 'extraFunctionsCount',
+          'separateQuoteAddons', 'basePrice', 'extraFunctionsPrice',
+          'discountAmount', 'couponCode', 'estimatedTotal', 'isCustomQuote',
+          'customerName', 'mobile', 'paymentMethod', 'paymentStatus',
+          'projectStatus', 'paymentReference', 'razorpayOrderId',
+          'razorpayPaymentId', 'screenshotLabel', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == expectedOwnerId && isValidId(data.ownerId)
+        && data.orderCode is string && data.orderCode.size() >= 4 && data.orderCode.size() <= 32 && data.orderCode.matches('^[A-Z0-9\\-]+$')
+        && data.serviceId is string && data.serviceId.size() >= 2 && data.serviceId.size() <= 60
+        && data.serviceName is string && data.serviceName.size() >= 2 && data.serviceName.size() <= 100
+        && data.projectName is string && data.projectName.size() >= 2 && data.projectName.size() <= 120
+        && data.requirements is string && data.requirements.size() >= 10 && data.requirements.size() <= 2000
+        && data.selectedFunctions is list && data.selectedFunctions.size() <= 20
+        && (data.selectedFunctions.size() == 0 || (data.selectedFunctions[0] is string && data.selectedFunctions[0].size() <= 50))
+        && data.extraFunctionsCount is int && data.extraFunctionsCount >= 0 && data.extraFunctionsCount <= 20
+        && data.separateQuoteAddons is list && data.separateQuoteAddons.size() <= 10
+        && (data.separateQuoteAddons.size() == 0 || (data.separateQuoteAddons[0] is string && data.separateQuoteAddons[0].size() <= 50))
+        && data.basePrice is int && data.basePrice >= 0 && data.basePrice <= 500000
+        && data.extraFunctionsPrice is int && data.extraFunctionsPrice >= 0 && data.extraFunctionsPrice <= 500000
+        && data.discountAmount is int && data.discountAmount >= 0 && data.discountAmount <= 500000
+        && data.couponCode is string && data.couponCode.size() <= 32
+        && data.estimatedTotal is int && data.estimatedTotal >= 0 && data.estimatedTotal <= 1000000
+        && data.isCustomQuote is bool
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80
+        && data.mobile is string && data.mobile.size() == 10 && data.mobile.matches('^[6-9][0-9]{9}$')
+        && data.paymentMethod is string && data.paymentMethod in ['razorpay', 'upi', 'cash']
+        && data.paymentStatus is string && data.paymentStatus in ['pending_verification', 'verification_submitted', 'verified', 'failed', 'rejected']
+        && data.projectStatus is string && isValidOrderStatus(data.projectStatus)
+        && data.paymentReference is string && data.paymentReference.size() <= 64
+        && (!('razorpayOrderId' in data) || (data.razorpayOrderId is string && data.razorpayOrderId.size() <= 64))
+        && (!('razorpayPaymentId' in data) || (data.razorpayPaymentId is string && data.razorpayPaymentId.size() <= 64))
+        && (!('screenshotLabel' in data) || (data.screenshotLabel is string && data.screenshotLabel.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRecord(data, expectedOwnerId) {
+      return data.keys().hasAll([
+          'ownerId', 'orderId', 'orderCode', 'projectName', 'customerName',
+          'amount', 'paymentMethod', 'referenceNumber', 'status', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'orderId', 'orderCode', 'projectName', 'customerName',
+          'amount', 'paymentMethod', 'referenceNumber', 'razorpayOrderId',
+          'razorpayPaymentId', 'screenshotLabel', 'status', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == expectedOwnerId && isValidId(data.ownerId)
+        && data.orderId is string && isValidId(data.orderId)
+        && data.orderCode is string && data.orderCode.size() >= 4 && data.orderCode.size() <= 32
+        && data.projectName is string && data.projectName.size() >= 2 && data.projectName.size() <= 120
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80
+        && data.amount is int && data.amount >= 0 && data.amount <= 1000000
+        && data.paymentMethod is string && data.paymentMethod in ['razorpay', 'upi', 'cash']
+        && data.referenceNumber is string && data.referenceNumber.size() >= 6 && data.referenceNumber.size() <= 64 && data.referenceNumber.matches('^[a-zA-Z0-9\\-_/]+$')
+        && (!('razorpayOrderId' in data) || (data.razorpayOrderId is string && data.razorpayOrderId.size() <= 64))
+        && (!('razorpayPaymentId' in data) || (data.razorpayPaymentId is string && data.razorpayPaymentId.size() <= 64))
+        && (!('screenshotLabel' in data) || (data.screenshotLabel is string && data.screenshotLabel.size() <= 120))
+        && data.status is string && data.status in ['pending_verification', 'verification_submitted', 'verified', 'failed', 'rejected']
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, expectedOwnerId) {
+      return data.keys().hasAll(['ownerId', 'title', 'message', 'category', 'orderId', 'read', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'message', 'category', 'orderId', 'read', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == expectedOwnerId && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 100
+        && data.message is string && data.message.size() >= 4 && data.message.size() <= 400
+        && data.category is string && data.category in ['order', 'payment', 'status', 'support']
+        && data.orderId is string && data.orderId.size() <= 128
+        && data.read is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportTicket(data, expectedOwnerId) {
+      return data.keys().hasAll(['ownerId', 'customerName', 'mobile', 'subject', 'message', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'customerName', 'mobile', 'subject', 'message', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == expectedOwnerId && isValidId(data.ownerId)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80
+        && data.mobile is string && data.mobile.size() == 10 && data.mobile.matches('^[6-9][0-9]{9}$')
+        && data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 120
+        && data.message is string && data.message.size() >= 10 && data.message.size() <= 1500
+        && data.status is string && data.status in ['open', 'resolved']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorEmail', 'action', 'target', 'details', 'createdAt'])
+        && data.keys().hasOnly(['actorEmail', 'action', 'target', 'details', 'createdAt'])
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 60
+        && data.target is string && data.target.size() >= 1 && data.target.size() <= 80
+        && data.details is string && data.details.size() >= 2 && data.details.size() <= 400
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) && isValidAuditLog(incoming()) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'mobile', 'updatedAt'])) ||
+          isAdmin()
+        );
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    match /orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming(), request.auth.uid)
+        && incoming().paymentStatus == 'pending_verification'
+        && incoming().projectStatus == 'request_received'
+        && incoming().paymentReference == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming(), existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().orderCode == existing().orderCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Customer submits UPI QR / Cash reference for manual Admin review (NEVER marks verified)
+          (
+            existing().ownerId == request.auth.uid
+            && !(existing().projectStatus in ['delivered', 'cancelled', 'refunded'])
+            && existing().paymentStatus in ['pending_verification', 'failed', 'rejected']
+            && incoming().paymentStatus == 'verification_submitted'
+            && incoming().paymentReference.size() >= 6
+            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentReference', 'screenshotLabel', 'paymentStatus', 'updatedAt'])
+          ) ||
+          // Action: Admin accepts/rejects order, updates status across 12 states, or verifies payment
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'projectStatus', 'paymentReference', 'razorpayOrderId', 'razorpayPaymentId', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isSignedIn() && isValidId(paymentId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(paymentId)
+        && isValidPaymentRecord(incoming(), request.auth.uid)
+        && incoming().status == 'verification_submitted'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.ownerId == request.auth.uid;
+      allow update: if isVerifiedUser()
+        && isValidId(paymentId)
+        && isValidPaymentRecord(incoming(), existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().orderId == existing().orderId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(notificationId)
+        && (
+          (isValidNotification(incoming(), request.auth.uid) && incoming().read == false) ||
+          (isAdmin() && isValidNotification(incoming(), incoming().ownerId))
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(notificationId)
+        && isValidNotification(incoming(), existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt'])) ||
+          isAdmin()
+        );
+      allow delete: if false;
+    }
+
+    match /supportTickets/{ticketId} {
+      allow get: if isSignedIn() && isValidId(ticketId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(ticketId)
+        && isValidSupportTicket(incoming(), request.auth.uid)
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(ticketId)
+        && isValidSupportTicket(incoming(), existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}

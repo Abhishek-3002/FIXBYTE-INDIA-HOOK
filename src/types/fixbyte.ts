@@ -1,0 +1,261 @@
+export type ServiceCategory = 'core' | 'additional';
+
+export type CoreServiceId = 'business_software' | 'android_app';
+export type AdditionalServiceId =
+  | 'business_website'
+  | 'logo_design'
+  | 'graphic_design'
+  | 'social_media_creatives'
+  | 'billing_software_setup'
+  | 'video_editing'
+  | 'photo_editing';
+
+export type ServiceId = CoreServiceId | AdditionalServiceId | string;
+
+export type PaymentMethod = 'razorpay' | 'upi' | 'cash';
+
+export type PaymentStatus =
+  | 'pending_verification'
+  | 'verification_submitted'
+  | 'verified'
+  | 'failed'
+  | 'rejected';
+
+export type ProjectStatus =
+  | 'request_received'
+  | 'under_review'
+  | 'confirmed'
+  | 'advance_pending'
+  | 'work_started'
+  | 'in_progress'
+  | 'review'
+  | 'revision'
+  | 'completed'
+  | 'delivered'
+  | 'cancelled'
+  | 'refunded';
+
+export type AppSection =
+  | 'home'
+  | 'book'
+  | 'orders'
+  | 'payments'
+  | 'maya'
+  | 'support'
+  | 'admin';
+
+export interface PricingConfig {
+  softwareBasePrice: number;
+  androidBasePrice: number;
+  includedFunctionsLimit: number;
+  extraFunctionPrice: number;
+}
+
+export interface ServiceDefinition {
+  id: ServiceId;
+  name: string;
+  shortName: string;
+  category: ServiceCategory;
+  basePrice: number | null; // null = custom estimate
+  startingLabel: string;
+  summary: string;
+  deliverables: string[];
+  turnaround: string;
+  supportsFunctionCalculator: boolean;
+  enabled: boolean;
+  image?: string;
+}
+
+export interface StandardFunctionOption {
+  id: string;
+  label: string;
+  description: string;
+  category: 'Core' | 'Operations' | 'Reporting' | 'Customer';
+  recommendedFor: CoreServiceId[];
+}
+
+export interface SeparateQuoteAddon {
+  id: string;
+  label: string;
+  detail: string;
+}
+
+export interface CouponCode {
+  id: string;
+  code: string;
+  discountPercent: number;
+  maxDiscountInr: number;
+  description: string;
+  active: boolean;
+}
+
+export interface FaqItem {
+  id: string;
+  question: string;
+  answer: string;
+  category: 'Pricing' | 'Orders' | 'Payments' | 'Support';
+}
+
+export interface QuotationBreakdown {
+  serviceId: ServiceId;
+  serviceName: string;
+  isCustomQuote: boolean;
+  basePrice: number;
+  selectedFunctionIds: string[];
+  includedFunctionsLimit: number;
+  includedCount: number;
+  extraFunctionsCount: number;
+  extraFunctionUnitPrice: number;
+  extraFunctionsTotal: number;
+  subtotal: number;
+  couponCode: string;
+  discountAmount: number;
+  estimatedTotal: number;
+  separateQuoteAddonIds: string[];
+  hasSeparateQuoteItems: boolean;
+}
+
+export interface RevisionRequest {
+  id: string;
+  message: string;
+  status: 'open' | 'completed';
+  createdAt: string;
+}
+
+export interface BookingOrder {
+  id: string;
+  orderCode: string;
+  ownerId: string;
+  serviceId: ServiceId;
+  serviceName: string;
+  projectName: string;
+  requirements: string;
+  selectedFunctions: string[];
+  extraFunctionsCount: number;
+  separateQuoteAddons: string[];
+  basePrice: number;
+  extraFunctionsPrice: number;
+  discountAmount: number;
+  couponCode: string;
+  estimatedTotal: number;
+  isCustomQuote: boolean;
+  customerName: string;
+  mobile: string;
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  projectStatus: ProjectStatus;
+  paymentReference: string;
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+  screenshotLabel?: string;
+  revisions?: RevisionRequest[];
+  adminAcceptedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  isDemo?: boolean;
+}
+
+export interface PaymentRecord {
+  id: string;
+  ownerId: string;
+  orderId: string;
+  orderCode: string;
+  projectName: string;
+  customerName: string;
+  amount: number;
+  paymentMethod: PaymentMethod;
+  referenceNumber: string;
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+  screenshotLabel?: string;
+  status: PaymentStatus;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+  isDemo?: boolean;
+}
+
+export interface NotificationItem {
+  id: string;
+  ownerId: string;
+  title: string;
+  message: string;
+  category: 'order' | 'payment' | 'status' | 'support';
+  orderId: string;
+  read: boolean;
+  createdAt: string;
+  updatedAt: string;
+  isDemo?: boolean;
+}
+
+export interface SupportTicket {
+  id: string;
+  ownerId: string;
+  customerName: string;
+  mobile: string;
+  subject: string;
+  message: string;
+  status: 'open' | 'resolved';
+  createdAt: string;
+  updatedAt: string;
+  isDemo?: boolean;
+}
+
+export interface CallbackRequest {
+  id: string;
+  ownerId: string;
+  customerName: string;
+  mobile: string;
+  preferredSlot: string;
+  topic: string;
+  status: 'pending' | 'completed';
+  createdAt: string;
+}
+
+export interface CustomerReview {
+  id: string;
+  customerName: string;
+  serviceName: string;
+  rating: number;
+  comment: string;
+  createdAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorEmail: string;
+  action: string;
+  target: string;
+  details: string;
+  createdAt: string;
+}
+
+export interface MayaMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: string;
+  provider?: 'openai' | 'gemini';
+  model?: string;
+}
+
+export interface MayaAdminConfig {
+  provider: 'openai' | 'gemini';
+  model: string;
+  dailyLimitPerUser: number;
+  customInstructions: string;
+  approvedBusinessInfo: string;
+  escalationNote: string;
+}
+
+export interface MayaConversationLog {
+  id: string;
+  maskedUser: string;
+  questionPreview: string;
+  replyPreview: string;
+  provider: 'openai' | 'gemini' | 'unconfigured';
+  model: string;
+  escalated: boolean;
+  createdAt: string;
+}
+

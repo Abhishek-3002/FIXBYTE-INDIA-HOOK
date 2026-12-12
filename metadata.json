@@ -1,0 +1,8 @@
+{
+  "name": "FIXBYTE INDIA – Official Pricing & Booking",
+  "description": "Official pricing calculator, instant quotation, service booking, order tracking, payment verification, and Maya Assistant for FIXBYTE INDIA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,218 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private customer profile information isolated to the account owner and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "mobile": { "type": "string", "maxLength": 15 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "mobile", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Service Booking Order",
+      "description": "Customer software, Android app, or digital service order request with dynamic estimate, 12-stage lifecycle, and Razorpay/UPI QR/Cash verification.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderCode": { "type": "string", "minLength": 4, "maxLength": 32, "pattern": "^[A-Z0-9\\-]+$" },
+        "serviceId": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "serviceName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "projectName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "requirements": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "selectedFunctions": { "type": "array", "description": "Selected standard function IDs (max 20)." },
+        "extraFunctionsCount": { "type": "integer" },
+        "separateQuoteAddons": { "type": "array", "description": "Optional complex integrations requiring separate quotation (max 10)." },
+        "basePrice": { "type": "integer" },
+        "extraFunctionsPrice": { "type": "integer" },
+        "discountAmount": { "type": "integer" },
+        "couponCode": { "type": "string", "maxLength": 32 },
+        "estimatedTotal": { "type": "integer" },
+        "isCustomQuote": { "type": "boolean" },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "mobile": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[6-9][0-9]{9}$" },
+        "paymentMethod": { "type": "string", "enum": ["razorpay", "upi", "cash"] },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["pending_verification", "verification_submitted", "verified", "failed", "rejected"]
+        },
+        "projectStatus": {
+          "type": "string",
+          "enum": [
+            "request_received",
+            "under_review",
+            "confirmed",
+            "advance_pending",
+            "work_started",
+            "in_progress",
+            "review",
+            "revision",
+            "completed",
+            "delivered",
+            "cancelled",
+            "refunded"
+          ]
+        },
+        "paymentReference": { "type": "string", "maxLength": 64 },
+        "razorpayOrderId": { "type": "string", "maxLength": 64 },
+        "razorpayPaymentId": { "type": "string", "maxLength": 64 },
+        "screenshotLabel": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "orderCode",
+        "serviceId",
+        "serviceName",
+        "projectName",
+        "requirements",
+        "selectedFunctions",
+        "extraFunctionsCount",
+        "separateQuoteAddons",
+        "basePrice",
+        "extraFunctionsPrice",
+        "discountAmount",
+        "couponCode",
+        "estimatedTotal",
+        "isCustomQuote",
+        "customerName",
+        "mobile",
+        "paymentMethod",
+        "paymentStatus",
+        "projectStatus",
+        "paymentReference",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentRecord": {
+      "title": "Payment Record",
+      "description": "Razorpay, static UPI QR (8000540156@YBL), or Cash payment record with strict verification status.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "projectName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "amount": { "type": "integer" },
+        "paymentMethod": { "type": "string", "enum": ["razorpay", "upi", "cash"] },
+        "referenceNumber": { "type": "string", "minLength": 6, "maxLength": 64, "pattern": "^[A-Za-z0-9\\-_/]+$" },
+        "razorpayOrderId": { "type": "string", "maxLength": 64 },
+        "razorpayPaymentId": { "type": "string", "maxLength": 64 },
+        "screenshotLabel": { "type": "string", "maxLength": 120 },
+        "status": {
+          "type": "string",
+          "enum": ["pending_verification", "verification_submitted", "verified", "failed", "rejected"]
+        },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "orderId",
+        "orderCode",
+        "projectName",
+        "customerName",
+        "amount",
+        "paymentMethod",
+        "referenceNumber",
+        "status",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NotificationItem": {
+      "title": "Customer Notification",
+      "description": "Order confirmation, status transition, and payment verification alerts scoped to the customer.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "message": { "type": "string", "minLength": 4, "maxLength": 400 },
+        "category": { "type": "string", "enum": ["order", "payment", "status", "support"] },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "message", "category", "orderId", "read", "createdAt", "updatedAt"]
+    },
+    "SupportTicket": {
+      "title": "Support Enquiry",
+      "description": "Customer support requests submitted to FIXBYTE INDIA.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "mobile": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[6-9][0-9]{9}$" },
+        "subject": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 10, "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["open", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "customerName", "mobile", "subject", "message", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "Admin Audit Log",
+      "description": "Immutable admin action trail for order acceptance, payment verification, pricing edits, and support resolution.",
+      "type": "object",
+      "properties": {
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 60 },
+        "target": { "type": "string", "maxLength": 80 },
+        "details": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorEmail", "action", "target", "details", "createdAt"]
+    },
+    "AdminRole": {
+      "title": "Admin Role Marker",
+      "description": "Trusted server-managed admin document granting verification and Web Admin Desk privileges.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["admin"] }
+      },
+      "required": ["role"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private customer profile documents containing PII, readable/writable only by owner or admin."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer service order requests and 12-stage tracking with strict verification status rules."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Razorpay, static UPI QR, and Cash payment records linked to customer orders."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Customer notifications scoped to ownerId."
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Customer support enquiries submitted to FIXBYTE INDIA."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Admin-only immutable audit log of order, payment, and pricing operations."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Read-only admin registry checked for payment verification and order acceptance."
+    }
+  }
+}

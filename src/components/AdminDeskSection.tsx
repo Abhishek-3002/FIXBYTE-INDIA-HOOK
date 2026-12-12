@@ -1,0 +1,1558 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Bot,
+  Check,
+  CheckCircle2,
+  ClipboardCheck,
+  CreditCard,
+  FileClock,
+  Globe,
+  HelpCircle,
+  LayoutDashboard,
+  Layers,
+  LogIn,
+  Plus,
+  ShieldCheck,
+  Sliders,
+  Sparkles,
+  Tag,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
+import {
+  BRAND_CONTACT,
+  PAYMENT_METHOD_DETAILS,
+  PAYMENT_STATUS_META,
+  PROJECT_STATUS_STEPS,
+  getStatusLabel,
+} from '../data/catalog.ts';
+import type { WebsiteFeatureOption, WebsitePackage } from '../data/websitePackages.ts';
+import type {
+  AuditLogEntry,
+  BookingOrder,
+  CallbackRequest,
+  CouponCode,
+  FaqItem,
+  MayaAdminConfig,
+  MayaConversationLog,
+  PaymentRecord,
+  PaymentStatus,
+  PricingConfig,
+  ProjectStatus,
+  ServiceDefinition,
+  SupportTicket,
+} from '../types/fixbyte.ts';
+import { formatINR } from '../utils/pricing.ts';
+
+interface AdminDeskSectionProps {
+  isVerifiedCloudAdmin: boolean;
+  userEmail: string | null;
+  authBusy: boolean;
+  onSignIn: () => void;
+  orders: BookingOrder[];
+  payments: PaymentRecord[];
+  services: ServiceDefinition[];
+  pricingConfig: PricingConfig;
+  websitePackages: WebsitePackage[];
+  websiteFeatures: WebsiteFeatureOption[];
+  mayaConfig: MayaAdminConfig;
+  mayaLogs: MayaConversationLog[];
+  coupons: CouponCode[];
+  faqs: FaqItem[];
+  tickets: SupportTicket[];
+  callbacks: CallbackRequest[];
+  auditLogs: AuditLogEntry[];
+  onAcceptOrder: (order: BookingOrder) => Promise<void>;
+  onRejectOrder: (order: BookingOrder) => Promise<void>;
+  onUpdateOrderStatus: (order: BookingOrder, status: ProjectStatus) => Promise<void>;
+  onUpdatePaymentVerification: (
+    order: BookingOrder | undefined,
+    payment: PaymentRecord,
+    status: PaymentStatus,
+    notes: string,
+  ) => Promise<void>;
+  onRecordCashVerified: (order: BookingOrder, receiptNo: string) => Promise<void>;
+  onSavePricingConfig: (next: PricingConfig) => void;
+  onSaveWebsitePackages: (next: WebsitePackage[]) => void;
+  onSaveWebsiteFeaturePrice: (featureId: string, addonPrice: number) => void;
+  onSaveMayaConfig: (next: MayaAdminConfig) => void;
+  onAddService: (service: ServiceDefinition) => void;
+  onUpdateService: (service: ServiceDefinition) => void;
+  onDeleteService: (serviceId: string) => void;
+  onAddCoupon: (coupon: CouponCode) => void;
+  onToggleCoupon: (couponId: string) => void;
+  onDeleteCoupon: (couponId: string) => void;
+  onAddFaq: (faq: FaqItem) => void;
+  onDeleteFaq: (faqId: string) => void;
+  onResolveTicket: (ticketId: string) => Promise<void>;
+  onCompleteCallback: (callbackId: string) => void;
+}
+
+type AdminTab =
+  | 'overview'
+  | 'orders'
+  | 'payments'
+  | 'services'
+  | 'maya_ai'
+  | 'coupons_faqs'
+  | 'support'
+  | 'audit';
+
+export function AdminDeskSection({
+  isVerifiedCloudAdmin,
+  userEmail,
+  authBusy,
+  onSignIn,
+  orders,
+  payments,
+  services,
+  pricingConfig,
+  websitePackages,
+  websiteFeatures,
+  mayaConfig,
+  mayaLogs,
+  coupons,
+  faqs,
+  tickets,
+  callbacks,
+  auditLogs,
+  onAcceptOrder,
+  onRejectOrder,
+  onUpdateOrderStatus,
+  onUpdatePaymentVerification,
+  onRecordCashVerified,
+  onSavePricingConfig,
+  onSaveWebsitePackages,
+  onSaveWebsiteFeaturePrice,
+  onSaveMayaConfig,
+  onAddService,
+  onUpdateService,
+  onDeleteService,
+  onAddCoupon,
+  onToggleCoupon,
+  onDeleteCoupon,
+  onAddFaq,
+  onDeleteFaq,
+  onResolveTicket,
+  onCompleteCallback,
+}: AdminDeskSectionProps) {
+  const [activeTab, setActiveTab] = useState<AdminTab>('orders');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [paymentSearch, setPaymentSearch] = useState('');
+  const [cashReceiptInputs, setCashReceiptInputs] = useState<Record<string, string>>({});
+
+  // Pricing editor state
+  const [pricingDraft, setPricingDraft] = useState<PricingConfig>(pricingConfig);
+  const [pricingSavedToast, setPricingSavedToast] = useState(false);
+
+  // Website Packages editor state
+  const [webPkgDraft, setWebPkgDraft] = useState<WebsitePackage[]>(websitePackages);
+  const [webPkgSavedToast, setWebPkgSavedToast] = useState(false);
+
+  // Maya AI Admin settings state
+  const [mayaDraft, setMayaDraft] = useState<MayaAdminConfig>(mayaConfig);
+  const [mayaSavedToast, setMayaSavedToast] = useState(false);
+  const [serverAiInfo, setServerAiInfo] = useState<{
+    openaiConfigured: boolean;
+    geminiConfigured: boolean;
+    activeProvider: string;
+    defaultOpenAiModel: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/maya/config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            openaiConfigured?: boolean;
+            geminiConfigured?: boolean;
+            activeProvider?: string;
+            defaultOpenAiModel?: string;
+          } | null,
+        ) => {
+          if (!cancelled && data) {
+            setServerAiInfo({
+              openaiConfigured: Boolean(data.openaiConfigured),
+              geminiConfigured: Boolean(data.geminiConfigured),
+              activeProvider: data.activeProvider || 'unconfigured',
+              defaultOpenAiModel: data.defaultOpenAiModel || 'gpt-4o-mini',
+            });
+          }
+        },
+      )
+      .catch(() => {
+        // Ignore silent status fetch error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // New Service form state
+  const [newSvcName, setNewSvcName] = useState('');
+  const [newSvcSummary, setNewSvcSummary] = useState('');
+  const [newSvcTurnaround, setNewSvcTurnaround] = useState('3 – 5 business days');
+  const [newSvcBasePrice, setNewSvcBasePrice] = useState('');
+
+  // New Coupon form state
+  const [newCpnCode, setNewCpnCode] = useState('');
+  const [newCpnPercent, setNewCpnPercent] = useState('10');
+  const [newCpnMax, setNewCpnMax] = useState('1000');
+  const [newCpnDesc, setNewCpnDesc] = useState('');
+
+  // New FAQ form state
+  const [newFaqCategory, setNewFaqCategory] = useState<FaqItem['category']>('Pricing');
+  const [newFaqQuestion, setNewFaqQuestion] = useState('');
+  const [newFaqAnswer, setNewFaqAnswer] = useState('');
+
+  const verifiedRevenue = payments
+    .filter((p) => p.status === 'verified')
+    .reduce((sum, p) => sum + p.amount, 0);
+  const pendingOrders = orders.filter(
+    (o) => o.projectStatus === 'request_received' || o.projectStatus === 'under_review',
+  ).length;
+  const activeProjects = orders.filter(
+    (o) =>
+      !['request_received', 'under_review', 'delivered', 'cancelled', 'refunded'].includes(
+        o.projectStatus,
+      ),
+  ).length;
+  const pendingVerifications = payments.filter(
+    (p) => p.status === 'pending_verification' || p.status === 'verification_submitted',
+  ).length;
+
+  const filteredPayments = payments.filter((p) => {
+    const q = paymentSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      p.orderCode.toLowerCase().includes(q) ||
+      p.customerName.toLowerCase().includes(q) ||
+      p.referenceNumber.toLowerCase().includes(q) ||
+      (p.razorpayPaymentId ?? '').toLowerCase().includes(q) ||
+      (p.razorpayOrderId ?? '').toLowerCase().includes(q)
+    );
+  });
+
+  const handleSavePricing = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSavePricingConfig({
+      softwareBasePrice: Math.max(500, Math.round(Number(pricingDraft.softwareBasePrice) || 5000)),
+      androidBasePrice: Math.max(500, Math.round(Number(pricingDraft.androidBasePrice) || 4000)),
+      includedFunctionsLimit: Math.max(
+        1,
+        Math.min(15, Math.round(Number(pricingDraft.includedFunctionsLimit) || 5)),
+      ),
+      extraFunctionPrice: Math.max(100, Math.round(Number(pricingDraft.extraFunctionPrice) || 500)),
+    });
+    setPricingSavedToast(true);
+    setTimeout(() => setPricingSavedToast(false), 2500);
+  };
+
+  const handleCreateService = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newSvcName.trim();
+    const summary = newSvcSummary.trim();
+    if (!name || !summary) return;
+    const numericPrice = newSvcBasePrice.trim() ? Math.max(0, Math.round(Number(newSvcBasePrice))) : null;
+    const id = `svc_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 28)}_${Date.now().toString(36).slice(-3)}`;
+
+    onAddService({
+      id,
+      name,
+      shortName: name.slice(0, 20),
+      category: 'additional',
+      basePrice: numericPrice,
+      startingLabel: numericPrice ? formatINR(numericPrice) : 'Custom Estimate',
+      summary,
+      deliverables: ['Scope review & timeline confirmation', 'Verified FIXBYTE INDIA delivery'],
+      turnaround: newSvcTurnaround.trim() || '3 – 5 business days',
+      supportsFunctionCalculator: false,
+      enabled: true,
+    });
+    setNewSvcName('');
+    setNewSvcSummary('');
+    setNewSvcBasePrice('');
+  };
+
+  const handleCreateCoupon = (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = newCpnCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (code.length < 3) return;
+    onAddCoupon({
+      id: `cpn_${Date.now().toString(36)}`,
+      code,
+      discountPercent: Math.max(1, Math.min(50, Math.round(Number(newCpnPercent) || 10))),
+      maxDiscountInr: Math.max(50, Math.round(Number(newCpnMax) || 500)),
+      description: newCpnDesc.trim() || `${newCpnPercent}% discount on eligible estimates.`,
+      active: true,
+    });
+    setNewCpnCode('');
+    setNewCpnDesc('');
+  };
+
+  const handleCreateFaq = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newFaqQuestion.trim() || !newFaqAnswer.trim()) return;
+    onAddFaq({
+      id: `faq_${Date.now().toString(36)}`,
+      category: newFaqCategory,
+      question: newFaqQuestion.trim(),
+      answer: newFaqAnswer.trim(),
+    });
+    setNewFaqQuestion('');
+    setNewFaqAnswer('');
+  };
+
+  const TABS: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'orders', label: `Orders (${orders.length})`, icon: ClipboardCheck },
+    { id: 'payments', label: `Payments (${payments.length})`, icon: CreditCard },
+    { id: 'services', label: `Services & Pricing (${services.length})`, icon: Sliders },
+    { id: 'maya_ai', label: `Maya AI Settings (${mayaLogs.length})`, icon: Bot },
+    { id: 'coupons_faqs', label: 'Coupons & FAQs', icon: Tag },
+    { id: 'support', label: `Support (${tickets.length + callbacks.length})`, icon: HelpCircle },
+    { id: 'audit', label: `Audit Logs (${auditLogs.length})`, icon: FileClock },
+  ];
+
+  return (
+    <section className="py-8 pb-16 space-y-6">
+      {/* Header */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-1">
+          <p className="text-xs font-mono font-semibold text-blue-700">
+            FIXBYTE INDIA · Separate Web Admin Desk
+          </p>
+          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">
+            Operations, Verification &amp; Catalog Control
+          </h1>
+          <p className="text-sm text-slate-600 max-w-2xl">
+            Accept order requests to trigger customer confirmation, verify Razorpay / UPI QR (
+            {BRAND_CONTACT.upiId}) / Cash payments, edit dynamic pricing, and audit every change.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0">
+          {isVerifiedCloudAdmin ? (
+            <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+              <div>
+                <p className="font-bold">Verified Cloud Admin</p>
+                <p className="text-[11px] text-emerald-800">{userEmail}</p>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignIn}
+              disabled={authBusy}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                {userEmail
+                  ? `Signed in (${userEmail}) · Local Sandbox`
+                  : 'Sign In as FIXBYTE Admin'}
+              </span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {!isVerifiedCloudAdmin && (
+        <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 text-xs text-blue-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <span>
+            <strong>Interactive Admin Preview Mode:</strong> Firestore cloud mutations strictly
+            require verified admin authentication ({BRAND_CONTACT.email} or an{' '}
+            <code className="font-mono">/admins/&#123;uid&#125;</code> record). You can test all
+            Admin workflows right now on session data—accepting an order triggers the full-screen
+            green ORDER CONFIRMED popup.
+          </span>
+        </div>
+      )}
+
+      {/* Tab Navigation */}
+      <div className="overflow-x-auto pb-1">
+        <div
+          role="tablist"
+          aria-label="Web Admin Desk modules"
+          className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl"
+        >
+          {TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-white text-blue-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* TAB: OVERVIEW */}
+      {activeTab === 'overview' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <p className="text-xs text-slate-500">Verified Revenue (INR)</p>
+              <p className="mt-1 text-2xl font-extrabold font-mono text-emerald-700 tabular-nums">
+                {formatINR(verifiedRevenue)}
+              </p>
+              <p className="mt-1 text-xs text-slate-600">Only verified Razorpay/UPI/Cash records</p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <p className="text-xs text-slate-500">Pending Order Review</p>
+              <p className="mt-1 text-2xl font-extrabold font-mono text-amber-700 tabular-nums">
+                {pendingOrders}
+              </p>
+              <p className="mt-1 text-xs text-slate-600">Awaiting Admin Accept / Reject</p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <p className="text-xs text-slate-500">Active Projects</p>
+              <p className="mt-1 text-2xl font-extrabold font-mono text-blue-700 tabular-nums">
+                {activeProjects}
+              </p>
+              <p className="mt-1 text-xs text-slate-600">Confirmed through Completed</p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <p className="text-xs text-slate-500">Pending Payment Reviews</p>
+              <p className="mt-1 text-2xl font-extrabold font-mono text-slate-900 tabular-nums">
+                {pendingVerifications}
+              </p>
+              <p className="mt-1 text-xs text-slate-600">UPI QR &amp; Cash awaiting verification</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+              <h2 className="text-sm font-bold text-slate-900">Active Dynamic Pricing Rules</h2>
+              <dl className="grid grid-cols-2 gap-3 text-xs">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                  <dt className="text-slate-500">Software Base</dt>
+                  <dd className="font-mono text-base font-bold text-slate-900 mt-0.5 tabular-nums">
+                    {formatINR(pricingConfig.softwareBasePrice)}
+                  </dd>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                  <dt className="text-slate-500">Android App Base</dt>
+                  <dd className="font-mono text-base font-bold text-slate-900 mt-0.5 tabular-nums">
+                    {formatINR(pricingConfig.androidBasePrice)}
+                  </dd>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                  <dt className="text-slate-500">Included Functions</dt>
+                  <dd className="font-mono text-base font-bold text-slate-900 mt-0.5 tabular-nums">
+                    First {pricingConfig.includedFunctionsLimit}
+                  </dd>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                  <dt className="text-slate-500">Extra Function Rate</dt>
+                  <dd className="font-mono text-base font-bold text-blue-700 mt-0.5 tabular-nums">
+                    +{formatINR(pricingConfig.extraFunctionPrice)}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+              <h2 className="text-sm font-bold text-slate-900">Latest Audit Activity</h2>
+              <ul className="divide-y divide-slate-100 text-xs">
+                {auditLogs.slice(0, 4).map((log) => (
+                  <li key={log.id} className="py-2.5 first:pt-0 last:pb-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-blue-700">{log.action}</span>
+                      <span className="font-mono text-slate-500">{log.target}</span>
+                    </div>
+                    <p className="text-slate-600 mt-0.5">{log.details}</p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: ORDERS MANAGEMENT */}
+      {activeTab === 'orders' && (
+        <div className="space-y-4">
+          {orders.map((order) => {
+            const isAwaitingDecision =
+              order.projectStatus === 'request_received' ||
+              order.projectStatus === 'under_review';
+            return (
+              <article
+                key={order.id}
+                className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
+              >
+                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500">
+                      <span className="font-mono font-bold text-blue-700">{order.orderCode}</span>
+                      <span>·</span>
+                      <span>{order.serviceName}</span>
+                      <span>·</span>
+                      <span>
+                        {order.customerName} (<span className="font-mono">{order.mobile}</span>)
+                      </span>
+                    </div>
+                    <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                      {order.projectName}
+                    </h2>
+                    <p className="text-xs text-slate-600 max-w-2xl">{order.requirements}</p>
+                  </div>
+
+                  <div className="lg:text-right shrink-0 space-y-1">
+                    <p className="text-lg font-extrabold font-mono text-slate-900 tabular-nums">
+                      {order.isCustomQuote ? 'Custom Quote' : formatINR(order.estimatedTotal)}
+                    </p>
+                    <p className="text-xs text-slate-600">
+                      Status:{' '}
+                      <strong className="text-blue-700">{getStatusLabel(order.projectStatus)}</strong>
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Payment: {PAYMENT_METHOD_DETAILS[order.paymentMethod].shortLabel} ·{' '}
+                      <strong>{PAYMENT_STATUS_META[order.paymentStatus].label}</strong>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {isAwaitingDecision && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busyId === order.id}
+                          onClick={async () => {
+                            setBusyId(order.id);
+                            try {
+                              await onAcceptOrder(order);
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 transition-colors cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          <span>Accept Order (Confirm)</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === order.id}
+                          onClick={async () => {
+                            setBusyId(order.id);
+                            try {
+                              await onRejectOrder(order);
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-300 bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100 disabled:opacity-60 transition-colors cursor-pointer"
+                        >
+                          <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          <span>Reject</span>
+                        </button>
+                      </>
+                    )}
+
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-600">
+                      <span>Stage:</span>
+                      <select
+                        aria-label={`Set order stage for ${order.orderCode}`}
+                        value={order.projectStatus}
+                        disabled={busyId === order.id}
+                        onChange={async (e) => {
+                          setBusyId(order.id);
+                          try {
+                            await onUpdateOrderStatus(order, e.target.value as ProjectStatus);
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-900"
+                      >
+                        {PROJECT_STATUS_STEPS.map((st) => (
+                          <option key={st.key} value={st.key}>
+                            {st.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  {/* Direct Cash Recording for Cash orders */}
+                  {order.paymentMethod === 'cash' && order.paymentStatus !== 'verified' && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        placeholder="Cash Receipt No."
+                        value={cashReceiptInputs[order.id] ?? ''}
+                        onChange={(e) =>
+                          setCashReceiptInputs((prev) => ({
+                            ...prev,
+                            [order.id]: e.target.value,
+                          }))
+                        }
+                        className="h-9 px-3 rounded-lg border border-slate-300 text-xs font-mono text-slate-900 w-40"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const receipt = (cashReceiptInputs[order.id] || `CASH-${order.orderCode}`).trim();
+                          setBusyId(order.id);
+                          try {
+                            await onRecordCashVerified(order, receipt);
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                      >
+                        Verify Cash Received
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* TAB: PAYMENTS VERIFICATION */}
+      {activeTab === 'payments' && (
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Payment Verification Ledger (Razorpay / UPI QR / Cash)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Static UPI QR ({BRAND_CONTACT.upiId}) and Cash payments require manual Admin
+                verification.
+              </p>
+            </div>
+            <input
+              type="search"
+              value={paymentSearch}
+              onChange={(e) => setPaymentSearch(e.target.value)}
+              placeholder="Search Order ID, UTR, Razorpay ID..."
+              className="h-9 px-3 rounded-lg border border-slate-300 text-xs text-slate-900 w-full sm:w-64"
+            />
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 font-semibold">
+                  <th className="py-3 px-4 whitespace-nowrap">Payment / Order</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Customer</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Method</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Ref / Razorpay ID</th>
+                  <th className="py-3 px-4 text-right whitespace-nowrap">Amount</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Status</th>
+                  <th className="py-3 px-4 text-right whitespace-nowrap">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredPayments.map((pay) => {
+                  const linkedOrder = orders.find((o) => o.id === pay.orderId);
+                  return (
+                    <tr key={pay.id} className="hover:bg-slate-50/70">
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <p className="font-mono font-bold text-blue-700">{pay.orderCode}</p>
+                        <p className="font-mono text-[11px] text-slate-400">{pay.id}</p>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <p className="font-semibold text-slate-900">{pay.customerName}</p>
+                        <p className="text-[11px] text-slate-500 truncate max-w-[180px]">
+                          {pay.projectName}
+                        </p>
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap text-slate-700">
+                        {PAYMENT_METHOD_DETAILS[pay.paymentMethod].shortLabel}
+                      </td>
+                      <td className="py-3.5 px-4 font-mono">
+                        <p className="text-slate-900">{pay.referenceNumber}</p>
+                        {pay.razorpayOrderId && (
+                          <p className="text-[10px] text-slate-500">Order: {pay.razorpayOrderId}</p>
+                        )}
+                        {pay.screenshotLabel && (
+                          <p className="text-[10px] text-blue-700">Proof: {pay.screenshotLabel}</p>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                        {pay.amount > 0 ? formatINR(pay.amount) : 'Custom'}
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap font-semibold">
+                        <span
+                          className={
+                            pay.status === 'verified'
+                              ? 'text-emerald-700'
+                              : pay.status === 'rejected' || pay.status === 'failed'
+                                ? 'text-rose-700'
+                                : 'text-amber-700'
+                          }
+                        >
+                          {PAYMENT_STATUS_META[pay.status].label}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        {pay.status !== 'verified' ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busyId === pay.id}
+                              onClick={async () => {
+                                setBusyId(pay.id);
+                                try {
+                                  await onUpdatePaymentVerification(
+                                    linkedOrder,
+                                    pay,
+                                    'verified',
+                                    `Manually verified by Admin (${userEmail || 'Admin Desk'}).`,
+                                  );
+                                } finally {
+                                  setBusyId(null);
+                                }
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 cursor-pointer"
+                            >
+                              Verify
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === pay.id}
+                              onClick={async () => {
+                                setBusyId(pay.id);
+                                try {
+                                  await onUpdatePaymentVerification(
+                                    linkedOrder,
+                                    pay,
+                                    'rejected',
+                                    'Reference could not be matched in bank/UPI statement.',
+                                  );
+                                } finally {
+                                  setBusyId(null);
+                                }
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg border border-rose-300 text-rose-700 font-semibold hover:bg-rose-50 cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-emerald-700 font-semibold">Verified</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: SERVICES & DYNAMIC PRICING */}
+      {activeTab === 'services' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Dynamic Pricing Rules Editor */}
+          <form
+            onSubmit={handleSavePricing}
+            className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
+          >
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Dynamic Calculator Pricing</h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Changes update the live customer pricing calculator and Maya guidance immediately.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1 text-xs">
+                <span className="font-semibold text-slate-800">Software Base (₹)</span>
+                <input
+                  type="number"
+                  min={500}
+                  step={100}
+                  value={pricingDraft.softwareBasePrice}
+                  onChange={(e) =>
+                    setPricingDraft((p) => ({ ...p, softwareBasePrice: Number(e.target.value) }))
+                  }
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono text-slate-900"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-semibold text-slate-800">Android App Base (₹)</span>
+                <input
+                  type="number"
+                  min={500}
+                  step={100}
+                  value={pricingDraft.androidBasePrice}
+                  onChange={(e) =>
+                    setPricingDraft((p) => ({ ...p, androidBasePrice: Number(e.target.value) }))
+                  }
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono text-slate-900"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-semibold text-slate-800">Included Functions</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={15}
+                  value={pricingDraft.includedFunctionsLimit}
+                  onChange={(e) =>
+                    setPricingDraft((p) => ({
+                      ...p,
+                      includedFunctionsLimit: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono text-slate-900"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-semibold text-slate-800">Extra Function Charge (₹)</span>
+                <input
+                  type="number"
+                  min={100}
+                  step={50}
+                  value={pricingDraft.extraFunctionPrice}
+                  onChange={(e) =>
+                    setPricingDraft((p) => ({ ...p, extraFunctionPrice: Number(e.target.value) }))
+                  }
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono text-slate-900"
+                />
+              </label>
+            </div>
+
+            <button
+              type="submit"
+              className="w-full py-2.5 px-4 rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 transition-colors cursor-pointer"
+            >
+              Save Dynamic Pricing Rules
+            </button>
+
+            {pricingSavedToast && (
+              <p className="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
+                <Check className="w-4 h-4" aria-hidden="true" />
+                <span>Pricing updated across calculator and booking forms.</span>
+              </p>
+            )}
+
+            {/* Add New Service */}
+            <div className="pt-5 border-t border-slate-200 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <Layers className="w-4 h-4 text-blue-700" aria-hidden="true" />
+                <span>Add New Business Service</span>
+              </h3>
+              <input
+                type="text"
+                value={newSvcName}
+                onChange={(e) => setNewSvcName(e.target.value)}
+                placeholder="Service Name (e.g., WhatsApp Automation Setup)"
+                className="w-full h-9 px-3 rounded-lg border border-slate-300 text-xs text-slate-900"
+              />
+              <textarea
+                rows={2}
+                value={newSvcSummary}
+                onChange={(e) => setNewSvcSummary(e.target.value)}
+                placeholder="Short customer-facing summary..."
+                className="w-full p-2.5 rounded-lg border border-slate-300 text-xs text-slate-900"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={newSvcTurnaround}
+                  onChange={(e) => setNewSvcTurnaround(e.target.value)}
+                  placeholder="Turnaround"
+                  className="h-9 px-3 rounded-lg border border-slate-300 text-xs text-slate-900"
+                />
+                <input
+                  type="number"
+                  value={newSvcBasePrice}
+                  onChange={(e) => setNewSvcBasePrice(e.target.value)}
+                  placeholder="Base ₹ (blank = Custom)"
+                  className="h-9 px-3 rounded-lg border border-slate-300 text-xs font-mono text-slate-900"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleCreateService}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Add Service to Catalog</span>
+              </button>
+            </div>
+          </form>
+
+          {/* Service Catalog List */}
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">
+                Service Catalog ({services.length} Services)
+              </h2>
+              <span className="text-xs text-slate-500">Enable, disable, or remove services</span>
+            </div>
+            <ul className="divide-y divide-slate-100">
+              {services.map((svc) => (
+                <li
+                  key={svc.id}
+                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-bold text-slate-900">{svc.name}</p>
+                      {!svc.enabled && (
+                        <span className="text-[11px] font-semibold text-rose-600">(Disabled)</span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-600 line-clamp-1">{svc.summary}</p>
+                    <p className="text-[11px] font-mono text-slate-500">
+                      {svc.id === 'business_software'
+                        ? formatINR(pricingConfig.softwareBasePrice)
+                        : svc.id === 'android_app'
+                          ? formatINR(pricingConfig.androidBasePrice)
+                          : svc.startingLabel}{' '}
+                      · {svc.turnaround}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateService({ ...svc, enabled: !svc.enabled })}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                        svc.enabled
+                          ? 'border-slate-300 text-slate-700 hover:bg-slate-50'
+                          : 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                      }`}
+                    >
+                      {svc.enabled ? 'Disable' : 'Enable'}
+                    </button>
+                    {svc.category === 'additional' && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteService(svc.id)}
+                        aria-label={`Delete ${svc.name}`}
+                        className="p-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          {/* Website Packages & Add-ons Live Pricing Editor */}
+          <div className="lg:col-span-12 bg-white border border-slate-200 rounded-2xl p-5 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-blue-700" aria-hidden="true" />
+                  <span>Website Development Packages Pricing (Separate From Software Rules)</span>
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Edit starting package prices (Basic ₹1,499, Professional ₹2,999, Premium ₹5,999,
+                  Advanced ₹9,999+), included pages, and paid website add-on charges.
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="save-website-packages-btn"
+                onClick={() => {
+                  onSaveWebsitePackages(webPkgDraft);
+                  setWebPkgSavedToast(true);
+                  setTimeout(() => setWebPkgSavedToast(false), 2500);
+                }}
+                className="px-4 py-2 rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 whitespace-nowrap self-start sm:self-auto cursor-pointer"
+              >
+                Save Website Packages
+              </button>
+            </div>
+
+            {webPkgSavedToast && (
+              <p className="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
+                <Check className="w-4 h-4" aria-hidden="true" />
+                <span>Website package prices updated live in Click-to-Customise Builder.</span>
+              </p>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {webPkgDraft.map((pkg) => (
+                <div
+                  key={pkg.id}
+                  className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs"
+                >
+                  <p className="font-bold text-slate-900">{pkg.name}</p>
+                  <label className="block space-y-1">
+                    <span className="text-slate-600">Starting Price (₹)</span>
+                    <input
+                      type="number"
+                      min={499}
+                      step={100}
+                      aria-label={`${pkg.name} starting price`}
+                      value={pkg.startingPrice}
+                      onChange={(e) =>
+                        setWebPkgDraft((prev) =>
+                          prev.map((item) =>
+                            item.id === pkg.id
+                              ? { ...item, startingPrice: Math.max(499, Number(e.target.value) || 0) }
+                              : item,
+                          ),
+                        )
+                      }
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-slate-900"
+                    />
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block space-y-1">
+                      <span className="text-slate-600">Incl. Pages</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={pkg.includedPages}
+                        onChange={(e) =>
+                          setWebPkgDraft((prev) =>
+                            prev.map((item) =>
+                              item.id === pkg.id
+                                ? { ...item, includedPages: Math.max(1, Number(e.target.value) || 1) }
+                                : item,
+                            ),
+                          )
+                        }
+                        className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-slate-900"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-slate-600">Extra Page ₹</span>
+                      <input
+                        type="number"
+                        min={100}
+                        step={50}
+                        value={pkg.extraPagePrice}
+                        onChange={(e) =>
+                          setWebPkgDraft((prev) =>
+                            prev.map((item) =>
+                              item.id === pkg.id
+                                ? { ...item, extraPagePrice: Math.max(0, Number(e.target.value) || 0) }
+                                : item,
+                            ),
+                          )
+                        }
+                        className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-slate-900"
+                      />
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="pt-4 border-t border-slate-200 space-y-2.5">
+              <h3 className="text-xs font-bold text-slate-900">
+                Optional Paid Website Feature Add-ons (Instant Update)
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {websiteFeatures
+                  .filter((f) => !f.separateQuote && f.addonPrice > 0)
+                  .map((feat) => (
+                    <label
+                      key={feat.id}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-slate-200 bg-white text-xs"
+                    >
+                      <span className="font-medium text-slate-800 truncate">{feat.label}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={100}
+                        value={feat.addonPrice}
+                        onChange={(e) =>
+                          onSaveWebsiteFeaturePrice(
+                            feat.id,
+                            Math.max(0, Math.round(Number(e.target.value) || 0)),
+                          )
+                        }
+                        className="w-20 h-8 px-2 rounded border border-slate-300 font-mono text-right text-slate-900"
+                      />
+                    </label>
+                  ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: MAYA AI SETTINGS & CONVERSATION LOGS */}
+      {activeTab === 'maya_ai' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSaveMayaConfig({
+                ...mayaDraft,
+                dailyLimitPerUser: Math.max(5, Math.min(500, Math.round(Number(mayaDraft.dailyLimitPerUser) || 40))),
+              });
+              setMayaSavedToast(true);
+              setTimeout(() => setMayaSavedToast(false), 2500);
+            }}
+            className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
+          >
+            <div>
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-blue-700" aria-hidden="true" />
+                <span>OpenAI Maya AI Configuration</span>
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                API keys remain strictly server-side in <code className="font-mono">Settings &gt; Secrets</code> (
+                <code className="font-mono">OPENAI_API_KEY</code>). Never stored in client code.
+              </p>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+              <p className="font-semibold text-slate-900">Server Provider Status</p>
+              <p className="text-slate-600">
+                OpenAI API Key:{' '}
+                <strong className={serverAiInfo?.openaiConfigured ? 'text-emerald-700' : 'text-amber-700'}>
+                  {serverAiInfo?.openaiConfigured ? 'Configured on Server' : 'Not Set in Secrets'}
+                </strong>
+              </p>
+              <p className="text-slate-600">
+                Gemini Fallback:{' '}
+                <strong className={serverAiInfo?.geminiConfigured ? 'text-emerald-700' : 'text-slate-500'}>
+                  {serverAiInfo?.geminiConfigured ? 'Available' : 'Not Set'}
+                </strong>
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-800">Preferred Provider</span>
+                <select
+                  value={mayaDraft.provider}
+                  onChange={(e) =>
+                    setMayaDraft((p) => ({
+                      ...p,
+                      provider: e.target.value as MayaAdminConfig['provider'],
+                    }))
+                  }
+                  className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-900"
+                >
+                  <option value="openai">OpenAI (Primary)</option>
+                  <option value="gemini">Gemini Fallback</option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-800">OpenAI Model</span>
+                <select
+                  value={mayaDraft.model}
+                  onChange={(e) => setMayaDraft((p) => ({ ...p, model: e.target.value }))}
+                  className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-slate-900"
+                >
+                  <option value="gpt-4o-mini">gpt-4o-mini</option>
+                  <option value="gpt-4.1-mini">gpt-4.1-mini</option>
+                  <option value="gpt-4o">gpt-4o</option>
+                </select>
+              </label>
+            </div>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-semibold text-slate-800">Daily Message Limit per User</span>
+              <input
+                type="number"
+                min={5}
+                max={500}
+                value={mayaDraft.dailyLimitPerUser}
+                onChange={(e) =>
+                  setMayaDraft((p) => ({ ...p, dailyLimitPerUser: Number(e.target.value) }))
+                }
+                className="w-full h-9 px-3 rounded-lg border border-slate-300 font-mono text-slate-900"
+              />
+            </label>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-semibold text-slate-800">Approved FIXBYTE Business Info</span>
+              <textarea
+                rows={3}
+                value={mayaDraft.approvedBusinessInfo}
+                onChange={(e) =>
+                  setMayaDraft((p) => ({ ...p, approvedBusinessInfo: e.target.value }))
+                }
+                className="w-full p-2.5 rounded-lg border border-slate-300 text-slate-900"
+              />
+            </label>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-semibold text-slate-800">Custom Safety &amp; Tone Instructions</span>
+              <textarea
+                rows={3}
+                value={mayaDraft.customInstructions}
+                onChange={(e) =>
+                  setMayaDraft((p) => ({ ...p, customInstructions: e.target.value }))
+                }
+                className="w-full p-2.5 rounded-lg border border-slate-300 text-slate-900"
+              />
+            </label>
+
+            <button
+              type="submit"
+              data-testid="save-maya-config-btn"
+              className="w-full py-2.5 px-4 rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 cursor-pointer"
+            >
+              Save Maya AI Settings
+            </button>
+
+            {mayaSavedToast && (
+              <p className="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
+                <Check className="w-4 h-4" aria-hidden="true" />
+                <span>Maya AI model, usage limit, and business instructions updated.</span>
+              </p>
+            )}
+          </form>
+
+          {/* Privacy-Masked Conversation Logs */}
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Privacy-Masked Maya Conversation Logs ({mayaLogs.length})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Customer emails and names are masked automatically. Review escalations &amp; AI
+                  responses.
+                </p>
+              </div>
+            </div>
+
+            {mayaLogs.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                No Maya AI conversations logged in this session yet. Chat with Maya or click
+                &ldquo;Escalate to Human&rdquo; to see masked logs here.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 font-semibold">
+                      <th className="py-3 px-4">Masked User</th>
+                      <th className="py-3 px-4">Question / Reply Preview</th>
+                      <th className="py-3 px-4">Provider</th>
+                      <th className="py-3 px-4 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {mayaLogs.map((log) => (
+                      <tr key={log.id}>
+                        <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
+                          {log.maskedUser}
+                        </td>
+                        <td className="py-3 px-4 space-y-1">
+                          <p className="font-semibold text-slate-900">{log.questionPreview}</p>
+                          <p className="text-slate-600 line-clamp-2">{log.replyPreview}</p>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
+                          {log.provider} · {log.model}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap font-semibold">
+                          <span className={log.escalated ? 'text-amber-700' : 'text-emerald-700'}>
+                            {log.escalated ? 'Escalated' : 'Answered'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB: COUPONS & MAYA FAQS */}
+      {activeTab === 'coupons_faqs' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+          {/* Coupons Manager */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+            <h2 className="text-base font-bold text-slate-900">Discount Coupons</h2>
+            <form onSubmit={handleCreateCoupon} className="space-y-2.5">
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={newCpnCode}
+                  onChange={(e) => setNewCpnCode(e.target.value)}
+                  placeholder="CODE (e.g. FEST15)"
+                  className="h-9 px-3 rounded-lg border border-slate-300 text-xs font-mono uppercase text-slate-900"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={newCpnPercent}
+                  onChange={(e) => setNewCpnPercent(e.target.value)}
+                  placeholder="% off"
+                  className="h-9 px-3 rounded-lg border border-slate-300 text-xs font-mono text-slate-900"
+                />
+                <input
+                  type="number"
+                  min={50}
+                  value={newCpnMax}
+                  onChange={(e) => setNewCpnMax(e.target.value)}
+                  placeholder="Max ₹"
+                  className="h-9 px-3 rounded-lg border border-slate-300 text-xs font-mono text-slate-900"
+                />
+              </div>
+              <input
+                type="text"
+                value={newCpnDesc}
+                onChange={(e) => setNewCpnDesc(e.target.value)}
+                placeholder="Coupon description"
+                className="w-full h-9 px-3 rounded-lg border border-slate-300 text-xs text-slate-900"
+              />
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 cursor-pointer"
+              >
+                Create Coupon
+              </button>
+            </form>
+
+            <ul className="divide-y divide-slate-100">
+              {coupons.map((cpn) => (
+                <li key={cpn.id} className="py-3 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-mono font-bold text-slate-900">
+                      {cpn.code}{' '}
+                      <span className="text-blue-700">
+                        ({cpn.discountPercent}% · max {formatINR(cpn.maxDiscountInr)})
+                      </span>
+                    </p>
+                    <p className="text-xs text-slate-600">{cpn.description}</p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onToggleCoupon(cpn.id)}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+                    >
+                      {cpn.active ? 'Active' : 'Paused'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteCoupon(cpn.id)}
+                      aria-label={`Delete coupon ${cpn.code}`}
+                      className="p-1.5 rounded-lg border border-rose-200 text-rose-600 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          {/* Maya Knowledge & FAQs Manager */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+            <h2 className="text-base font-bold text-slate-900">Maya Help Center FAQs</h2>
+            <form onSubmit={handleCreateFaq} className="space-y-2.5">
+              <div className="grid grid-cols-3 gap-2">
+                <select
+                  value={newFaqCategory}
+                  onChange={(e) => setNewFaqCategory(e.target.value as FaqItem['category'])}
+                  className="h-9 px-2.5 rounded-lg border border-slate-300 text-xs text-slate-900 bg-white"
+                >
+                  <option value="Pricing">Pricing</option>
+                  <option value="Orders">Orders</option>
+                  <option value="Payments">Payments</option>
+                  <option value="Support">Support</option>
+                </select>
+                <input
+                  type="text"
+                  value={newFaqQuestion}
+                  onChange={(e) => setNewFaqQuestion(e.target.value)}
+                  placeholder="FAQ Question"
+                  className="col-span-2 h-9 px-3 rounded-lg border border-slate-300 text-xs text-slate-900"
+                />
+              </div>
+              <textarea
+                rows={2}
+                value={newFaqAnswer}
+                onChange={(e) => setNewFaqAnswer(e.target.value)}
+                placeholder="Official FIXBYTE INDIA answer..."
+                className="w-full p-2.5 rounded-lg border border-slate-300 text-xs text-slate-900"
+              />
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 cursor-pointer"
+              >
+                Add FAQ to Maya Knowledge
+              </button>
+            </form>
+
+            <ul className="divide-y divide-slate-100">
+              {faqs.map((f) => (
+                <li key={f.id} className="py-3 flex items-start justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-bold text-slate-900">
+                      [{f.category}] {f.question}
+                    </p>
+                    <p className="text-xs text-slate-600 leading-relaxed">{f.answer}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteFaq(f.id)}
+                    aria-label={`Delete FAQ ${f.question}`}
+                    className="p-1.5 rounded-lg border border-rose-200 text-rose-600 shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: SUPPORT TICKETS & CALLBACKS */}
+      {activeTab === 'support' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+            <h2 className="text-base font-bold text-slate-900">
+              Support Tickets ({tickets.length})
+            </h2>
+            <ul className="divide-y divide-slate-100">
+              {tickets.map((t) => (
+                <li key={t.id} className="py-3.5 first:pt-0 last:pb-0 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-sm font-bold text-slate-900">{t.subject}</p>
+                    <span
+                      className={`text-xs font-semibold capitalize ${
+                        t.status === 'resolved' ? 'text-emerald-700' : 'text-amber-700'
+                      }`}
+                    >
+                      {t.status}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600">{t.message}</p>
+                  <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
+                    <span>
+                      {t.customerName} · <span className="font-mono">{t.mobile}</span>
+                    </span>
+                    {t.status !== 'resolved' && (
+                      <button
+                        type="button"
+                        onClick={() => void onResolveTicket(t.id)}
+                        className="font-semibold text-blue-700 hover:text-blue-800 cursor-pointer"
+                      >
+                        Mark Resolved
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+            <h2 className="text-base font-bold text-slate-900">
+              Callback Requests ({callbacks.length})
+            </h2>
+            <ul className="divide-y divide-slate-100">
+              {callbacks.map((cb) => (
+                <li key={cb.id} className="py-3.5 first:pt-0 last:pb-0 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-sm font-bold text-slate-900">{cb.customerName}</p>
+                    <span
+                      className={`text-xs font-semibold capitalize ${
+                        cb.status === 'completed' ? 'text-emerald-700' : 'text-blue-700'
+                      }`}
+                    >
+                      {cb.status}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-700">{cb.topic}</p>
+                  <div className="flex items-center justify-between text-xs text-slate-500">
+                    <span className="font-mono">
+                      {cb.mobile} · {cb.preferredSlot}
+                    </span>
+                    {cb.status !== 'completed' && (
+                      <button
+                        type="button"
+                        onClick={() => onCompleteCallback(cb.id)}
+                        className="font-semibold text-blue-700 hover:text-blue-800 cursor-pointer"
+                      >
+                        Mark Called
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: AUDIT LOGS */}
+      {activeTab === 'audit' && (
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200">
+            <h2 className="text-base font-bold text-slate-900">Immutable Admin Audit Trail</h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 font-semibold">
+                  <th className="py-3 px-4 whitespace-nowrap">Action</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Target</th>
+                  <th className="py-3 px-4">Details</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Actor</th>
+                  <th className="py-3 px-4 text-right whitespace-nowrap">Timestamp</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {auditLogs.map((log) => (
+                  <tr key={log.id}>
+                    <td className="py-3 px-4 font-mono font-bold text-blue-700 whitespace-nowrap">
+                      {log.action}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-slate-900 whitespace-nowrap">
+                      {log.target}
+                    </td>
+                    <td className="py-3 px-4 text-slate-700">{log.details}</td>
+                    <td className="py-3 px-4 text-slate-500 whitespace-nowrap">{log.actorEmail}</td>
+                    <td className="py-3 px-4 text-right font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                      {new Date(log.createdAt).toLocaleString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
