@@ -89,6 +89,13 @@ import { AdminDeskSection } from './components/AdminDeskSection.tsx';
 import { OwnAdminGate } from './components/OwnAdminGate.tsx';
 import { OrderConfirmedOverlay } from './components/OrderConfirmedOverlay.tsx';
 import { AuthModal, type LocalCustomerUser } from './components/AuthModal.tsx';
+import {
+  browserClearOwnSession,
+  browserDeleteCustomer,
+  browserLogoutCustomer,
+  browserRestoreCustomerSession,
+  browserRestoreOwnSession,
+} from './utils/browserAuth.ts';
 
 const LOCAL_CUSTOMER_TOKEN_KEY = 'fixbyte_customer_token';
 const OWN_ADMIN_TOKEN_KEY = 'fixbyte_own_admin_token';
@@ -187,11 +194,20 @@ export default function App() {
     void testFirestoreConnection();
   }, []);
 
-  // Restore saved local customer email session if present
+  // Restore saved local customer email session (supports both Express backend and static-host browser mode)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const savedToken = window.localStorage.getItem(LOCAL_CUSTOMER_TOKEN_KEY);
     if (!savedToken) return;
+    if (savedToken.startsWith('browser_cust_')) {
+      const restored = browserRestoreCustomerSession(savedToken);
+      if (restored) {
+        setLocalCustomer({ token: savedToken, user: restored });
+      } else {
+        window.localStorage.removeItem(LOCAL_CUSTOMER_TOKEN_KEY);
+      }
+      return;
+    }
     fetch('/api/customer-auth/me', {
       headers: { Authorization: `Bearer ${savedToken}` },
     })
@@ -211,6 +227,16 @@ export default function App() {
     if (typeof window === 'undefined') return;
     const savedOwnToken = window.sessionStorage.getItem(OWN_ADMIN_TOKEN_KEY);
     if (!savedOwnToken) return;
+    if (savedOwnToken.startsWith('browser_own_')) {
+      const restored = browserRestoreOwnSession(savedOwnToken);
+      if (restored) {
+        setOwnAdminToken(savedOwnToken);
+        setOwnVerifiedEmail(restored.email);
+      } else {
+        window.sessionStorage.removeItem(OWN_ADMIN_TOKEN_KEY);
+      }
+      return;
+    }
     fetch('/api/own/session', {
       headers: { Authorization: `Bearer ${savedOwnToken}` },
     })
@@ -407,6 +433,10 @@ export default function App() {
     if (typeof window !== 'undefined') {
       window.sessionStorage.removeItem(OWN_ADMIN_TOKEN_KEY);
     }
+    if (tokenToRevoke?.startsWith('browser_own_')) {
+      browserClearOwnSession();
+      return;
+    }
     if (tokenToRevoke) {
       try {
         await fetch('/api/own/logout', {
@@ -501,6 +531,14 @@ export default function App() {
 
   const handleDeleteLocalAccount = async () => {
     if (!localCustomer) return;
+    if (localCustomer.token.startsWith('browser_cust_')) {
+      browserDeleteCustomer(localCustomer.user.uid);
+      setLocalCustomer(null);
+      if (typeof window !== 'undefined') {
+        window.localStorage.removeItem(LOCAL_CUSTOMER_TOKEN_KEY);
+      }
+      return;
+    }
     const res = await fetch('/api/customer-auth/me', {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${localCustomer.token}` },
@@ -526,10 +564,14 @@ export default function App() {
         if (typeof window !== 'undefined') {
           window.localStorage.removeItem(LOCAL_CUSTOMER_TOKEN_KEY);
         }
-        await fetch('/api/customer-auth/logout', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${tokenToRevoke}` },
-        }).catch(() => {});
+        if (tokenToRevoke.startsWith('browser_cust_')) {
+          browserLogoutCustomer();
+        } else {
+          await fetch('/api/customer-auth/logout', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenToRevoke}` },
+          }).catch(() => {});
+        }
       }
     } finally {
       setAuthBusy(false);

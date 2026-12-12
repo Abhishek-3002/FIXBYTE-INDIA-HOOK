@@ -25,6 +25,9 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 // Persist session in browser storage when allowed (silently degrades inside restricted embeds)
 void setPersistence(auth, browserLocalPersistence).catch(() => {});
 
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+
 export const signInWithGoogle = () => signInWithPopup(auth, googleProvider);
 export const signOutUser = () => signOut(auth);
 
@@ -42,6 +45,10 @@ export function getFirebaseErrorCode(err: unknown): string {
   return match ? match[1].toLowerCase() : '';
 }
 
+export function isUnauthorizedDomainError(err: unknown): boolean {
+  return getFirebaseErrorCode(err) === 'auth/unauthorized-domain';
+}
+
 export function formatFirebaseAuthError(err: unknown): string {
   const code = getFirebaseErrorCode(err);
   const host = typeof window !== 'undefined' ? window.location.hostname : '';
@@ -54,7 +61,7 @@ export function formatFirebaseAuthError(err: unknown): string {
     case 'auth/cancelled-popup-request':
       return 'Another sign-in popup is already open. Please complete it or click Continue with Google once.';
     case 'auth/unauthorized-domain':
-      return `Google sign-in is not authorized for domain "${host || 'current host'}" yet. Open the app from the official AI Studio URL or add this domain in Firebase Console → Authentication → Settings → Authorized domains.`;
+      return `Domain "${host || 'current host'}" needs to be added once in Firebase Authorized Domains for Google Sign-In. Meanwhile, Email Login / Register works right away below.`;
     case 'auth/operation-not-allowed':
       return 'This sign-in method is not enabled in Firebase Authentication yet.';
     case 'auth/invalid-credential':

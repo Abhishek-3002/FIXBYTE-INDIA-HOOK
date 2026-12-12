@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
   KeyRound,
   Lock,
   RotateCcw,
@@ -13,10 +14,22 @@ import {
 } from 'lucide-react';
 import { OWNER_ADMIN_EMAIL } from '../data/catalog.ts';
 import {
+  FIREBASE_AUTH_SETTINGS_URL,
+  auth,
   formatFirebaseAuthError,
   getCurrentUserIdToken,
+  isUnauthorizedDomainError,
   signInWithGoogle,
 } from '../lib/firebase.ts';
+import {
+  browserConfirmOwnSetup,
+  browserGetOwnStatus,
+  browserInitOwnSetup,
+  browserLoginOwnStep1,
+  browserLoginOwnStep2,
+  browserLoginOwnViaVerifiedGoogle,
+  browserResetOwnVault,
+} from '../utils/browserAuth.ts';
 
 interface OwnAdminGateProps {
   onAuthenticated: (token: string, email: string) => void;
@@ -55,9 +68,12 @@ function GoogleGIcon() {
 
 export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProps) {
   const [status, setStatus] = useState<OwnStatusResponse | null>(null);
+  const [browserMode, setBrowserMode] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
   const [info, setInfo] = useState('');
 
   // Step 1 form state
@@ -82,12 +98,20 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
     setLoadingStatus(true);
     try {
       const res = await fetch('/api/own/status');
-      if (!res.ok) throw new Error('Status check failed');
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        throw new Error('STATIC_HOST');
+      }
       const data = (await res.json()) as OwnStatusResponse;
+      setBrowserMode(false);
       setStatus(data);
       setEmail(data.ownerEmail || OWNER_ADMIN_EMAIL);
     } catch {
-      setError('Could not connect to verification service. Please refresh.');
+      // Static host (e.g. Vercel without Express backend): use Web Crypto RFC 6238 TOTP mode seamlessly
+      const localStatus = browserGetOwnStatus();
+      setBrowserMode(true);
+      setStatus(localStatus);
+      setEmail(localStatus.ownerEmail || OWNER_ADMIN_EMAIL);
     } finally {
       setLoadingStatus(false);
     }
@@ -100,6 +124,7 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
   const handleSetupInit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setUnauthorizedHost(null);
     setInfo('');
     if (email.trim().toLowerCase() !== OWNER_ADMIN_EMAIL.toLowerCase()) {
       setError(`Access restricted exclusively to ${OWNER_ADMIN_EMAIL}.`);
@@ -116,6 +141,13 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
 
     setBusy(true);
     try {
+      if (browserMode) {
+        const setup = await browserInitOwnSetup(email.trim(), password);
+        setPendingSetup(setup);
+        setTotpCode('');
+        return;
+      }
+
       const res = await fetch('/api/own/setup/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -139,8 +171,8 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
         otpauthUri: data.otpauthUri || '',
       });
       setTotpCode('');
-    } catch {
-      setError('Network error while initializing 2-step setup.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Network error while initializing 2-step setup.');
     } finally {
       setBusy(false);
     }
@@ -159,6 +191,12 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
 
     setBusy(true);
     try {
+      if (browserMode) {
+        const result = await browserConfirmOwnSetup(pendingSetup.pendingToken, cleanedCode);
+        onAuthenticated(result.adminToken, result.email);
+        return;
+      }
+
       const res = await fetch('/api/own/setup/confirm', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -177,8 +215,10 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
         return;
       }
       onAuthenticated(data.adminToken, data.email || OWNER_ADMIN_EMAIL);
-    } catch {
-      setError('Network error while verifying Google Authenticator code.');
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Network error while verifying Google Authenticator code.',
+      );
     } finally {
       setBusy(false);
     }
@@ -187,6 +227,7 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
   const handleLoginStep1 = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setUnauthorizedHost(null);
     setInfo('');
     if (email.trim().toLowerCase() !== OWNER_ADMIN_EMAIL.toLowerCase()) {
       setError(`Unauthorized email. Only ${OWNER_ADMIN_EMAIL} is permitted.`);
@@ -199,6 +240,13 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
 
     setBusy(true);
     try {
+      if (browserMode) {
+        const result = await browserLoginOwnStep1(email.trim(), password);
+        setChallengeToken(result.challengeToken);
+        setTotpCode('');
+        return;
+      }
+
       const res = await fetch('/api/own/login/step1', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -214,8 +262,8 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
       }
       setChallengeToken(data.challengeToken);
       setTotpCode('');
-    } catch {
-      setError('Network error during Step 1 verification.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Network error during Step 1 verification.');
     } finally {
       setBusy(false);
     }
@@ -234,6 +282,12 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
 
     setBusy(true);
     try {
+      if (browserMode) {
+        const result = await browserLoginOwnStep2(challengeToken, cleanedCode);
+        onAuthenticated(result.adminToken, result.email);
+        return;
+      }
+
       const res = await fetch('/api/own/login/step2', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -252,8 +306,10 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
         return;
       }
       onAuthenticated(data.adminToken, data.email || OWNER_ADMIN_EMAIL);
-    } catch {
-      setError('Network error during Step 2 Google Authenticator check.');
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Network error during Step 2 Google Authenticator check.',
+      );
     } finally {
       setBusy(false);
     }
@@ -261,10 +317,30 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
 
   const handleGoogleOwnerVerify = async () => {
     setError('');
+    setUnauthorizedHost(null);
     setInfo('');
     setBusy(true);
     try {
       await signInWithGoogle();
+      if (browserMode) {
+        const signedEmail = auth.currentUser?.email || '';
+        if (!auth.currentUser?.emailVerified || !signedEmail) {
+          setError('Google account verification did not return a verified email.');
+          return;
+        }
+        const res = browserLoginOwnViaVerifiedGoogle(signedEmail);
+        if (res.authenticated && res.adminToken) {
+          onAuthenticated(res.adminToken, res.email);
+          return;
+        }
+        if (res.requiresTotp && res.challengeToken) {
+          setChallengeToken(res.challengeToken);
+          setTotpCode('');
+          setInfo('Google Owner account verified. Enter your 6-digit Google Authenticator code.');
+        }
+        return;
+      }
+
       const idToken = await getCurrentUserIdToken(true);
       if (!idToken) {
         setError('Google sign-in completed, but no ID token was returned. Please retry.');
@@ -297,6 +373,9 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
         setInfo('Google Owner account verified. Enter your 6-digit Google Authenticator code.');
       }
     } catch (err) {
+      if (isUnauthorizedDomainError(err) && typeof window !== 'undefined') {
+        setUnauthorizedHost(window.location.hostname);
+      }
       setError(formatFirebaseAuthError(err));
     } finally {
       setBusy(false);
@@ -305,9 +384,22 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
 
   const handleGoogleResetVault = async () => {
     setError('');
+    setUnauthorizedHost(null);
     setInfo('');
     setBusy(true);
     try {
+      if (browserMode) {
+        browserResetOwnVault();
+        setChallengeToken(null);
+        setPendingSetup(null);
+        setPassword('');
+        setConfirmPassword('');
+        setTotpCode('');
+        setInfo('Owner 2FA reset complete. Set a new password and pair Google Authenticator below.');
+        await loadOwnStatus();
+        return;
+      }
+
       await signInWithGoogle();
       const idToken = await getCurrentUserIdToken(true);
       if (!idToken) {
@@ -332,9 +424,23 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
       setInfo('Owner 2FA reset complete. Set a new password and pair Google Authenticator below.');
       await loadOwnStatus();
     } catch (err) {
+      if (isUnauthorizedDomainError(err) && typeof window !== 'undefined') {
+        setUnauthorizedHost(window.location.hostname);
+      }
       setError(formatFirebaseAuthError(err));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const copyDomain = async () => {
+    if (!unauthorizedHost) return;
+    try {
+      await navigator.clipboard.writeText(unauthorizedHost);
+      setCopiedDomain(true);
+      setTimeout(() => setCopiedDomain(false), 2000);
+    } catch {
+      // Ignore clipboard failures
     }
   };
 
@@ -416,10 +522,37 @@ export function OwnAdminGate({ onAuthenticated, onExitToHome }: OwnAdminGateProp
         {error && (
           <div
             role="alert"
-            className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2"
+            className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2.5"
           >
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-            <span>{error}</span>
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{error}</span>
+            </div>
+            {unauthorizedHost && (
+              <div className="pt-2 border-t border-rose-200/80 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void copyDomain()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-rose-300 text-[11px] font-semibold text-rose-900 hover:bg-rose-100 cursor-pointer"
+                >
+                  {copiedDomain ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>{copiedDomain ? 'Copied!' : `Copy ${unauthorizedHost}`}</span>
+                </button>
+                <a
+                  href={FIREBASE_AUTH_SETTINGS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-700 text-white text-[11px] font-semibold hover:bg-blue-800"
+                >
+                  <span>Add in Firebase Authorized Domains</span>
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+              </div>
+            )}
           </div>
         )}
 
