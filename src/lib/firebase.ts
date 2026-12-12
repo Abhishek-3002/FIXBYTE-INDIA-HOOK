@@ -1,10 +1,12 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   createUserWithEmailAndPassword,
   deleteUser,
   getAuth,
   GoogleAuthProvider,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -18,9 +20,65 @@ const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Persist session in browser storage when allowed (silently degrades inside restricted embeds)
+void setPersistence(auth, browserLocalPersistence).catch(() => {});
 
 export const signInWithGoogle = () => signInWithPopup(auth, googleProvider);
 export const signOutUser = () => signOut(auth);
+
+export async function getCurrentUserIdToken(forceRefresh = true): Promise<string | null> {
+  if (!auth.currentUser) return null;
+  return auth.currentUser.getIdToken(forceRefresh);
+}
+
+export function getFirebaseErrorCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err && typeof err.code === 'string') {
+    return err.code;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const match = msg.match(/\((auth\/[a-z0-9-]+)\)/i);
+  return match ? match[1].toLowerCase() : '';
+}
+
+export function formatFirebaseAuthError(err: unknown): string {
+  const code = getFirebaseErrorCode(err);
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+
+  switch (code) {
+    case 'auth/popup-blocked':
+      return 'Your browser blocked the Google sign-in popup. Please allow popups for this site (or open the app in a full browser tab) and click Continue with Google again.';
+    case 'auth/popup-closed-by-user':
+      return 'Google sign-in popup was closed before finishing. Please try again and choose your Google account.';
+    case 'auth/cancelled-popup-request':
+      return 'Another sign-in popup is already open. Please complete it or click Continue with Google once.';
+    case 'auth/unauthorized-domain':
+      return `Google sign-in is not authorized for domain "${host || 'current host'}" yet. Open the app from the official AI Studio URL or add this domain in Firebase Console → Authentication → Settings → Authorized domains.`;
+    case 'auth/operation-not-allowed':
+      return 'This sign-in method is not enabled in Firebase Authentication yet.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Invalid email or password. Please check your credentials and try again.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Switch to Email Login to sign in.';
+    case 'auth/weak-password':
+      return 'Password is too weak. Please choose at least 6 characters.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/too-many-requests':
+      return 'Too many failed attempts. Please wait a minute before trying again.';
+    case 'auth/network-request-failed':
+      return 'Network error while contacting Firebase Authentication. Please check your internet connection and retry.';
+    case 'auth/requires-recent-login':
+      return 'For security, please sign out and sign back in before completing this action.';
+    default: {
+      const fallback = err instanceof Error ? err.message : 'Authentication failed. Please try again.';
+      return code ? `${fallback} (${code})` : fallback;
+    }
+  }
+}
 
 export async function registerWithEmail(params: {
   displayName: string;

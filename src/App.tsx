@@ -88,7 +88,10 @@ import { SupportNotificationsSection } from './components/SupportNotificationsSe
 import { AdminDeskSection } from './components/AdminDeskSection.tsx';
 import { OwnAdminGate } from './components/OwnAdminGate.tsx';
 import { OrderConfirmedOverlay } from './components/OrderConfirmedOverlay.tsx';
-import { AuthModal } from './components/AuthModal.tsx';
+import { AuthModal, type LocalCustomerUser } from './components/AuthModal.tsx';
+
+const LOCAL_CUSTOMER_TOKEN_KEY = 'fixbyte_customer_token';
+const OWN_ADMIN_TOKEN_KEY = 'fixbyte_own_admin_token';
 
 const DEFAULT_FUNCTIONS = [
   'user_login',
@@ -145,11 +148,19 @@ export default function App() {
   const [separateQuoteAddonIds, setSeparateQuoteAddonIds] = useState<string[]>([]);
 
   const [user, setUser] = useState<User | null>(null);
+  const [localCustomer, setLocalCustomer] = useState<{
+    token: string;
+    user: LocalCustomerUser;
+  } | null>(null);
   const [hasAdminDoc, setHasAdminDoc] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
   const [bannerError, setBannerError] = useState('');
+
+  const activeCustomerEmail = user?.email ?? localCustomer?.user.email ?? null;
+  const activeCustomerDisplayName = user?.displayName ?? localCustomer?.user.displayName ?? null;
+  const activeCustomerUid = user?.uid ?? localCustomer?.user.uid ?? null;
 
   const [orders, setOrders] = useState<BookingOrder[]>(DEMO_ORDERS);
   const [payments, setPayments] = useState<PaymentRecord[]>(DEMO_PAYMENTS);
@@ -174,6 +185,45 @@ export default function App() {
   // Validate Firestore connectivity once on startup
   useEffect(() => {
     void testFirestoreConnection();
+  }, []);
+
+  // Restore saved local customer email session if present
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const savedToken = window.localStorage.getItem(LOCAL_CUSTOMER_TOKEN_KEY);
+    if (!savedToken) return;
+    fetch('/api/customer-auth/me', {
+      headers: { Authorization: `Bearer ${savedToken}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { authenticated?: boolean; user?: LocalCustomerUser } | null) => {
+        if (data?.authenticated && data.user) {
+          setLocalCustomer({ token: savedToken, user: data.user });
+        } else {
+          window.localStorage.removeItem(LOCAL_CUSTOMER_TOKEN_KEY);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Restore saved Owner Admin Desk session from sessionStorage if still valid
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const savedOwnToken = window.sessionStorage.getItem(OWN_ADMIN_TOKEN_KEY);
+    if (!savedOwnToken) return;
+    fetch('/api/own/session', {
+      headers: { Authorization: `Bearer ${savedOwnToken}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { authenticated?: boolean; email?: string } | null) => {
+        if (data?.authenticated && data.email) {
+          setOwnAdminToken(savedOwnToken);
+          setOwnVerifiedEmail(data.email);
+        } else {
+          window.sessionStorage.removeItem(OWN_ADMIN_TOKEN_KEY);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   // Sync browser back/forward navigation with /own separate page
@@ -209,7 +259,7 @@ export default function App() {
     };
   }, [user]);
 
-  // Load Firestore data whenever a verified user signs in
+  // Load Firestore data whenever a Firebase user signs in (resilient per-collection)
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
@@ -226,19 +276,27 @@ export default function App() {
       setDataLoading(true);
       setBannerError('');
       try {
-        await syncUserProfile({
-          uid: user.uid,
-          displayName: user.displayName || user.email?.split('@')[0] || 'Customer',
-          email: user.email || '',
-        });
+        try {
+          await syncUserProfile({
+            uid: user.uid,
+            displayName: user.displayName || user.email?.split('@')[0] || 'Customer',
+            email: user.email || '',
+          });
+        } catch (profileErr) {
+          console.warn('Non-fatal profile sync warning:', profileErr);
+        }
 
-        const [fetchedOrders, fetchedPayments, fetchedNotifs, fetchedTickets] =
-          await Promise.all([
-            fetchCustomerOrders(user.uid, isVerifiedCloudAdmin),
-            fetchCustomerPayments(user.uid, isVerifiedCloudAdmin),
-            fetchCustomerNotifications(user.uid),
-            fetchCustomerSupportTickets(user.uid, isVerifiedCloudAdmin),
-          ]);
+        const results = await Promise.allSettled([
+          fetchCustomerOrders(user.uid, isVerifiedCloudAdmin),
+          fetchCustomerPayments(user.uid, isVerifiedCloudAdmin),
+          fetchCustomerNotifications(user.uid),
+          fetchCustomerSupportTickets(user.uid, isVerifiedCloudAdmin),
+        ]);
+
+        const fetchedOrders = results[0].status === 'fulfilled' ? results[0].value : [];
+        const fetchedPayments = results[1].status === 'fulfilled' ? results[1].value : [];
+        const fetchedNotifs = results[2].status === 'fulfilled' ? results[2].value : [];
+        const fetchedTickets = results[3].status === 'fulfilled' ? results[3].value : [];
 
         let fetchedAudits: AuditLogEntry[] = DEMO_AUDIT_LOGS;
         if (isVerifiedCloudAdmin) {
@@ -346,6 +404,9 @@ export default function App() {
   const handleLockOwnDesk = async () => {
     const tokenToRevoke = ownAdminToken;
     setOwnAdminToken(null);
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.removeItem(OWN_ADMIN_TOKEN_KEY);
+    }
     if (tokenToRevoke) {
       try {
         await fetch('/api/own/logout', {
@@ -431,10 +492,45 @@ export default function App() {
     setAuthModalOpen(true);
   };
 
+  const handleLocalAuthSuccess = (token: string, localUser: LocalCustomerUser) => {
+    setLocalCustomer({ token, user: localUser });
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(LOCAL_CUSTOMER_TOKEN_KEY, token);
+    }
+  };
+
+  const handleDeleteLocalAccount = async () => {
+    if (!localCustomer) return;
+    const res = await fetch('/api/customer-auth/me', {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${localCustomer.token}` },
+    });
+    if (!res.ok) {
+      throw new Error('Could not delete customer account.');
+    }
+    setLocalCustomer(null);
+    if (typeof window !== 'undefined') {
+      window.localStorage.removeItem(LOCAL_CUSTOMER_TOKEN_KEY);
+    }
+  };
+
   const handleSignOut = async () => {
     setAuthBusy(true);
     try {
-      await signOutUser();
+      if (user) {
+        await signOutUser();
+      }
+      if (localCustomer) {
+        const tokenToRevoke = localCustomer.token;
+        setLocalCustomer(null);
+        if (typeof window !== 'undefined') {
+          window.localStorage.removeItem(LOCAL_CUSTOMER_TOKEN_KEY);
+        }
+        await fetch('/api/customer-auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${tokenToRevoke}` },
+        }).catch(() => {});
+      }
     } finally {
       setAuthBusy(false);
     }
@@ -901,8 +997,8 @@ export default function App() {
         activeSection={activeSection}
         onNavigate={handleNavigate}
         unreadNotifications={unreadNotificationsCount}
-        userEmail={user?.email ?? null}
-        userDisplayName={user?.displayName ?? null}
+        userEmail={activeCustomerEmail}
+        userDisplayName={activeCustomerDisplayName}
         activeOrdersCount={activeOrdersCount}
         onOpenAccount={handleOpenAuthModal}
       />
@@ -928,8 +1024,8 @@ export default function App() {
             config={dashboardConfig}
             portfolioItems={portfolioItems}
             approvedReviews={approvedReviews}
-            userEmail={user?.email ?? null}
-            userDisplayName={user?.displayName ?? null}
+            userEmail={activeCustomerEmail}
+            userDisplayName={activeCustomerDisplayName}
             customerOrders={orders}
             onExploreServices={handleExploreServicesFromDashboard}
             onCustomiseService={handleProceedToBooking}
@@ -981,9 +1077,9 @@ export default function App() {
             selectedFunctionIds={selectedFunctionIds}
             separateQuoteAddonIds={separateQuoteAddonIds}
             websitePreselection={websitePreselection}
-            defaultCustomerName={user?.displayName ?? ''}
+            defaultCustomerName={activeCustomerDisplayName ?? ''}
             defaultMobile=""
-            isSignedIn={Boolean(user)}
+            isSignedIn={Boolean(activeCustomerEmail)}
             onChangeService={(id) => {
               setBookingServiceId(id);
               if (id !== 'business_website') {
@@ -1006,8 +1102,8 @@ export default function App() {
           <OrdersSection
             orders={orders}
             loading={dataLoading}
-            userEmail={user?.email ?? null}
-            userDisplayName={user?.displayName ?? null}
+            userEmail={activeCustomerEmail}
+            userDisplayName={activeCustomerDisplayName}
             isAdmin={isVerifiedCloudAdmin}
             authBusy={authBusy}
             onSignIn={handleOpenAuthModal}
@@ -1064,13 +1160,13 @@ export default function App() {
             mayaConfig={mayaConfig}
             customerOrders={orders}
             faqs={faqs}
-            defaultName={user?.displayName ?? ''}
-            userEmail={user?.email ?? null}
+            defaultName={activeCustomerDisplayName ?? ''}
+            userEmail={activeCustomerEmail}
             onApplyCalculatorPreset={handleApplyCalculatorPreset}
             onGoToBooking={() => handleNavigate('book')}
             onEscalateToTicket={async ({ subject, message }) => {
               await handleSubmitSupportTicket({
-                customerName: user?.displayName || 'Customer (Maya Help Center)',
+                customerName: activeCustomerDisplayName || 'Customer (Maya Help Center)',
                 mobile: BRAND_CONTACT.primaryPhone,
                 subject,
                 message,
@@ -1090,7 +1186,7 @@ export default function App() {
               setCallbacks((prev) => [
                 {
                   id: `cb_${Date.now().toString(36)}`,
-                  ownerId: user?.uid ?? 'demo-guest',
+                  ownerId: activeCustomerUid ?? 'demo-guest',
                   ...cb,
                   status: 'pending',
                   createdAt: new Date().toISOString(),
@@ -1105,7 +1201,7 @@ export default function App() {
           <SupportNotificationsSection
             notifications={notifications}
             tickets={tickets}
-            defaultName={user?.displayName ?? ''}
+            defaultName={activeCustomerDisplayName ?? ''}
             defaultMobile=""
             onMarkNotificationRead={handleMarkNotificationRead}
             onMarkAllRead={handleMarkAllRead}
@@ -1118,6 +1214,9 @@ export default function App() {
             onAuthenticated={(token, email) => {
               setOwnAdminToken(token);
               setOwnVerifiedEmail(email);
+              if (typeof window !== 'undefined') {
+                window.sessionStorage.setItem(OWN_ADMIN_TOKEN_KEY, token);
+              }
             }}
             onExitToHome={() => handleNavigate('dashboard')}
           />
@@ -1255,10 +1354,13 @@ export default function App() {
       {/* Customer Account, Profile & Live Order Status Hub (Top Bar Button) */}
       <AuthModal
         open={authModalOpen}
-        currentUserEmail={user?.email ?? null}
-        currentUserDisplayName={user?.displayName ?? null}
+        currentUserEmail={activeCustomerEmail}
+        currentUserDisplayName={activeCustomerDisplayName}
+        isLocalEmailSession={Boolean(!user && localCustomer)}
         orders={orders}
         onClose={() => setAuthModalOpen(false)}
+        onLocalAuthSuccess={handleLocalAuthSuccess}
+        onDeleteLocalAccount={handleDeleteLocalAccount}
         onSignOut={handleSignOut}
         onOpenOrders={() => handleNavigate('orders')}
         onBookNew={() => handleNavigate('book')}

@@ -7,4 +7,5 @@ coverage/
 .env*
 !.env.example
 .own-admin-vault.json
+.customer-accounts.json
 

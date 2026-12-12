@@ -48,9 +48,16 @@ function apiRateLimiter(maxPerMinute: number) {
 const SUPPORTED_OPENAI_MODELS = ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o'] as const;
 const SUPPORTED_GEMINI_MODELS = ['gemini-4-hydrogen'] as const;
 
-// Strict Owner Admin Desk 2-Step Verification (Email + Password + Google Authenticator TOTP)
+// Strict Owner Admin Desk 2-Step Verification (Email + Password + Google Authenticator TOTP + Verified Google Owner Recovery)
 const OWNER_ADMIN_EMAIL = 'hiddenvirus3002@gmail.com';
+const ALLOWED_OWNER_EMAILS = [
+  'hiddenvirus3002@gmail.com',
+  'fixbytesupports@gmail.com',
+  'tharthreadteam@gmail.com',
+] as const;
 const OWN_VAULT_PATH = path.resolve(__dirname, '.own-admin-vault.json');
+const CUSTOMER_ACCOUNTS_PATH = path.resolve(__dirname, '.customer-accounts.json');
+const FIREBASE_CONFIG_PATH = path.resolve(__dirname, 'firebase-applet-config.json');
 const SESSION_SIGNING_KEY =
   process.env.ADMIN_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 
@@ -70,10 +77,153 @@ interface PendingSetupEntry {
   expiresAt: number;
 }
 
+interface StoredCustomerAccount {
+  uid: string;
+  email: string;
+  displayName: string;
+  passwordSalt: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
 const pendingOwnSetups = new Map<string, PendingSetupEntry>();
 const activeOwnChallenges = new Map<string, { email: string; expiresAt: number }>();
 const revokedAdminTokens = new Set<string>();
+const revokedCustomerTokens = new Set<string>();
 let lastUsedTotpStep = -1;
+
+function getFirebaseWebApiKey(): string | null {
+  try {
+    if (!fs.existsSync(FIREBASE_CONFIG_PATH)) return null;
+    const parsed = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_PATH, 'utf8')) as {
+      apiKey?: unknown;
+    };
+    return typeof parsed.apiKey === 'string' && parsed.apiKey.trim()
+      ? parsed.apiKey.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<{
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  displayName: string;
+} | null> {
+  const apiKey = getFirebaseWebApiKey();
+  if (!apiKey || !idToken || idToken.length > 4096) return null;
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      },
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      users?: {
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        displayName?: string;
+      }[];
+    };
+    const u = data.users?.[0];
+    if (!u?.localId || !u?.email) return null;
+    return {
+      uid: u.localId,
+      email: u.email.trim().toLowerCase(),
+      emailVerified: Boolean(u.emailVerified),
+      displayName: (u.displayName || u.email.split('@')[0] || 'User').slice(0, 80),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function loadCustomerAccounts(): StoredCustomerAccount[] {
+  try {
+    if (!fs.existsSync(CUSTOMER_ACCOUNTS_PATH)) return [];
+    const parsed = JSON.parse(fs.readFileSync(CUSTOMER_ACCOUNTS_PATH, 'utf8')) as unknown;
+    return Array.isArray(parsed) ? (parsed as StoredCustomerAccount[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomerAccounts(accounts: StoredCustomerAccount[]): void {
+  fs.writeFileSync(CUSTOMER_ACCOUNTS_PATH, JSON.stringify(accounts, null, 2), { mode: 0o600 });
+}
+
+function signCustomerToken(
+  user: { uid: string; email: string; displayName: string },
+  ttlSeconds = 7 * 24 * 3600,
+): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      typ: 'customer',
+      uid: user.uid,
+      email: user.email,
+      displayName: user.displayName,
+      exp: Date.now() + ttlSeconds * 1000,
+      jti: crypto.randomBytes(10).toString('hex'),
+    }),
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyCustomerToken(token: string): {
+  valid: boolean;
+  user?: { uid: string; email: string; displayName: string; provider: 'local_email' };
+} {
+  if (!token || revokedCustomerTokens.has(token)) return { valid: false };
+  const parts = token.split('.');
+  if (parts.length !== 2) return { valid: false };
+  const [payloadB64, sig] = parts;
+  if (!payloadB64 || !sig) return { valid: false };
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(payloadB64)
+    .digest('base64url');
+  if (!constantTimeStringEqual(sig, expectedSig)) return { valid: false };
+  try {
+    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      typ?: string;
+      uid?: string;
+      email?: string;
+      displayName?: string;
+      exp?: number;
+    };
+    if (
+      decoded.typ !== 'customer' ||
+      !decoded.uid ||
+      !decoded.email ||
+      typeof decoded.exp !== 'number' ||
+      Date.now() > decoded.exp
+    ) {
+      return { valid: false };
+    }
+    return {
+      valid: true,
+      user: {
+        uid: decoded.uid,
+        email: decoded.email,
+        displayName: decoded.displayName || decoded.email.split('@')[0] || 'Customer',
+        provider: 'local_email',
+      },
+    };
+  } catch {
+    return { valid: false };
+  }
+}
 
 function loadOwnVault(): StoredOwnVault | null {
   try {
@@ -184,8 +334,11 @@ function verifyOwnAdminToken(token: string): { valid: boolean; email?: string } 
       verified2FA?: boolean;
       exp?: number;
     };
+    const isAllowedOwner =
+      typeof decoded.sub === 'string' &&
+      (ALLOWED_OWNER_EMAILS as readonly string[]).includes(decoded.sub.toLowerCase());
     if (
-      decoded.sub !== OWNER_ADMIN_EMAIL ||
+      !isAllowedOwner ||
       decoded.verified2FA !== true ||
       typeof decoded.exp !== 'number' ||
       Date.now() > decoded.exp
@@ -659,6 +812,212 @@ async function startServer() {
       revokedAdminTokens.add(token);
     }
     res.json({ loggedOut: true });
+  });
+
+  // Owner Google Verification & 2FA Recovery (strictly verifies Firebase ID token server-side)
+  app.post('/api/own/login/google', apiRateLimiter(12), async (req: Request, res: Response) => {
+    const body = req.body as { idToken?: unknown };
+    const idToken = typeof body?.idToken === 'string' ? body.idToken.trim() : '';
+    if (!idToken) {
+      res.status(400).json({ error: 'Missing Google sign-in token.' });
+      return;
+    }
+
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified || !verified.emailVerified) {
+      res.status(401).json({ error: 'Could not verify your Google account token. Please try again.' });
+      return;
+    }
+
+    if (!(ALLOWED_OWNER_EMAILS as readonly string[]).includes(verified.email)) {
+      res.status(403).json({
+        error: `Account ${verified.email} is not an authorized FIXBYTE INDIA Owner account.`,
+      });
+      return;
+    }
+
+    const cfg = getEffectiveOwnerAuthConfig();
+    if (!cfg.isConfigured) {
+      const adminToken = signOwnAdminToken(verified.email);
+      res.json({
+        authenticated: true,
+        requiresTotp: false,
+        email: verified.email,
+        verified2FA: true,
+        adminToken,
+      });
+      return;
+    }
+
+    const challengeToken = crypto.randomBytes(24).toString('hex');
+    activeOwnChallenges.set(challengeToken, {
+      email: verified.email,
+      expiresAt: Date.now() + 5 * 60_000,
+    });
+
+    res.json({
+      authenticated: false,
+      step1Verified: true,
+      requiresTotp: true,
+      email: verified.email,
+      challengeToken,
+    });
+  });
+
+  app.post('/api/own/reset-vault', apiRateLimiter(6), async (req: Request, res: Response) => {
+    const cfg = getEffectiveOwnerAuthConfig();
+    if (cfg.envLocked) {
+      res.status(403).json({
+        error: 'Owner credentials are locked by server environment variables and cannot be reset here.',
+      });
+      return;
+    }
+
+    const body = req.body as { idToken?: unknown };
+    const idToken = typeof body?.idToken === 'string' ? body.idToken.trim() : '';
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified || !verified.emailVerified) {
+      res.status(401).json({ error: 'Google account verification failed.' });
+      return;
+    }
+    if (!(ALLOWED_OWNER_EMAILS as readonly string[]).includes(verified.email)) {
+      res.status(403).json({
+        error: `Only an authorized FIXBYTE INDIA Owner Google account can reset 2FA.`,
+      });
+      return;
+    }
+
+    try {
+      if (fs.existsSync(OWN_VAULT_PATH)) {
+        fs.unlinkSync(OWN_VAULT_PATH);
+      }
+      lastUsedTotpStep = -1;
+      activeOwnChallenges.clear();
+      pendingOwnSetups.clear();
+      res.json({ reset: true, email: verified.email });
+    } catch {
+      res.status(500).json({ error: 'Could not reset Owner 2FA vault. Please try again.' });
+    }
+  });
+
+  // =========================================================================
+  // CUSTOMER EMAIL/PASSWORD AUTH FALLBACK (used automatically when Firebase Email/Password provider is disabled)
+  // =========================================================================
+  app.post('/api/customer-auth/register', apiRateLimiter(15), (req: Request, res: Response) => {
+    const body = req.body as { displayName?: unknown; email?: unknown; password?: unknown };
+    const displayName = typeof body?.displayName === 'string' ? body.displayName.trim().slice(0, 80) : '';
+    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
+
+    if (displayName.length < 2) {
+      res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+      return;
+    }
+
+    const accounts = loadCustomerAccounts();
+    if (accounts.some((acc) => acc.email === email)) {
+      res.status(409).json({
+        error: 'An account with this email already exists. Switch to Email Login to sign in.',
+      });
+      return;
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = hashOwnerPassword(password, salt);
+    const created: StoredCustomerAccount = {
+      uid: `cust_${crypto.randomBytes(10).toString('hex')}`,
+      email,
+      displayName,
+      passwordSalt: salt,
+      passwordHash,
+      createdAt: new Date().toISOString(),
+    };
+    accounts.push(created);
+    saveCustomerAccounts(accounts);
+
+    const user = {
+      uid: created.uid,
+      email: created.email,
+      displayName: created.displayName,
+      provider: 'local_email' as const,
+    };
+    const token = signCustomerToken(user);
+    res.status(201).json({ token, user });
+  });
+
+  app.post('/api/customer-auth/login', apiRateLimiter(20), (req: Request, res: Response) => {
+    const body = req.body as { email?: unknown; password?: unknown };
+    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
+
+    if (!email || !password) {
+      res.status(400).json({ error: 'Please enter your email address and password.' });
+      return;
+    }
+
+    const accounts = loadCustomerAccounts();
+    const match = accounts.find((acc) => acc.email === email);
+    if (!match) {
+      res.status(401).json({
+        error: 'No customer account found for this email. Click Register to create one or use Continue with Google.',
+      });
+      return;
+    }
+
+    const candidateHash = hashOwnerPassword(password, match.passwordSalt);
+    if (!constantTimeStringEqual(candidateHash, match.passwordHash)) {
+      res.status(401).json({ error: 'Incorrect password. Please try again.' });
+      return;
+    }
+
+    const user = {
+      uid: match.uid,
+      email: match.email,
+      displayName: match.displayName,
+      provider: 'local_email' as const,
+    };
+    const token = signCustomerToken(user);
+    res.json({ token, user });
+  });
+
+  app.get('/api/customer-auth/me', (req: Request, res: Response) => {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const check = verifyCustomerToken(token);
+    if (!check.valid || !check.user) {
+      res.status(401).json({ authenticated: false });
+      return;
+    }
+    res.json({ authenticated: true, user: check.user });
+  });
+
+  app.post('/api/customer-auth/logout', (req: Request, res: Response) => {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (token) revokedCustomerTokens.add(token);
+    res.json({ loggedOut: true });
+  });
+
+  app.delete('/api/customer-auth/me', (req: Request, res: Response) => {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const check = verifyCustomerToken(token);
+    if (!check.valid || !check.user) {
+      res.status(401).json({ error: 'Invalid customer session.' });
+      return;
+    }
+    const accounts = loadCustomerAccounts().filter((acc) => acc.uid !== check.user!.uid);
+    saveCustomerAccounts(accounts);
+    revokedCustomerTokens.add(token);
+    res.json({ deleted: true });
   });
 
   // Public Maya AI provider availability (NEVER exposes API keys)

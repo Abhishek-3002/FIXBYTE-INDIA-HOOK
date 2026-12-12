@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -15,6 +15,8 @@ import {
 import { PAYMENT_STATUS_META, getStatusLabel } from '../data/catalog.ts';
 import {
   deleteCurrentAccount,
+  formatFirebaseAuthError,
+  getFirebaseErrorCode,
   registerWithEmail,
   sendPasswordReset,
   signInWithEmail,
@@ -23,12 +25,22 @@ import {
 import type { BookingOrder } from '../types/fixbyte.ts';
 import { formatINR } from '../utils/pricing.ts';
 
+export interface LocalCustomerUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  provider: 'local_email';
+}
+
 interface AuthModalProps {
   open: boolean;
   currentUserEmail: string | null;
   currentUserDisplayName: string | null;
+  isLocalEmailSession: boolean;
   orders: BookingOrder[];
   onClose: () => void;
+  onLocalAuthSuccess: (token: string, user: LocalCustomerUser) => void;
+  onDeleteLocalAccount: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onOpenOrders: () => void;
   onBookNew: () => void;
@@ -37,12 +49,40 @@ interface AuthModalProps {
 type AuthMode = 'login' | 'register' | 'reset';
 type ProfileTab = 'orders' | 'profile';
 
+let firebaseEmailProviderDisabled = false;
+
+function GoogleGIcon() {
+  return (
+    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+      />
+    </svg>
+  );
+}
+
 export function AuthModal({
   open,
   currentUserEmail,
   currentUserDisplayName,
+  isLocalEmailSession,
   orders,
   onClose,
+  onLocalAuthSuccess,
+  onDeleteLocalAccount,
   onSignOut,
   onOpenOrders,
   onBookNew,
@@ -57,11 +97,53 @@ export function AuthModal({
   const [info, setInfo] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  useEffect(() => {
+    if (open) {
+      setError('');
+      setInfo('');
+      setConfirmDelete(false);
+      if (!currentUserEmail) {
+        setMode('login');
+        setProfileTab('orders');
+        setPassword('');
+      }
+    }
+  }, [open, currentUserEmail]);
+
   if (!open) return null;
 
   const activeOrdersCount = orders.filter(
     (o) => !['delivered', 'cancelled', 'refunded'].includes(o.projectStatus),
   ).length;
+
+  const handleLocalFallback = async (kind: 'register' | 'login') => {
+    const endpoint =
+      kind === 'register' ? '/api/customer-auth/register' : '/api/customer-auth/login';
+    const payload =
+      kind === 'register'
+        ? { displayName: displayName.trim(), email: email.trim(), password }
+        : { email: email.trim(), password };
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json()) as {
+      token?: string;
+      user?: LocalCustomerUser;
+      error?: string;
+    };
+    if (!res.ok || !data.token || !data.user) {
+      throw new Error(data.error || 'Could not authenticate with email and password.');
+    }
+    onLocalAuthSuccess(data.token, data.user);
+    setInfo(
+      kind === 'register'
+        ? 'Account created! You can view your profile and live order status right here.'
+        : 'Signed in successfully!',
+    );
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,42 +154,83 @@ export function AuthModal({
       return;
     }
 
+    if (mode === 'register' && displayName.trim().length < 2) {
+      setError('Please enter your full name.');
+      return;
+    }
+    if (mode !== 'reset' && password.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+
     setBusy(true);
     try {
       if (mode === 'reset') {
-        await sendPasswordReset(email);
-        setInfo('Password reset link sent to your email if an account exists.');
+        if (firebaseEmailProviderDisabled) {
+          setInfo(
+            'Use "Continue with Google" above for instant one-click access, or contact FIXBYTE INDIA support on 7357204736 for email account help.',
+          );
+          return;
+        }
+        try {
+          await sendPasswordReset(email);
+          setInfo('Password reset link sent to your email if an account exists.');
+        } catch (resetErr) {
+          const code = getFirebaseErrorCode(resetErr);
+          if (code === 'auth/operation-not-allowed') {
+            firebaseEmailProviderDisabled = true;
+            setInfo(
+              'Use "Continue with Google" above for instant one-click access, or contact FIXBYTE INDIA support on 7357204736 for email account help.',
+            );
+          } else {
+            throw resetErr;
+          }
+        }
       } else if (mode === 'register') {
-        if (displayName.trim().length < 2) {
-          setError('Please enter your full name.');
+        if (firebaseEmailProviderDisabled) {
+          await handleLocalFallback('register');
           return;
         }
-        if (password.length < 6) {
-          setError('Password must be at least 6 characters.');
-          return;
+        try {
+          await registerWithEmail({ displayName, email, password });
+          setInfo('Account created! You can view your profile and live order status right here.');
+        } catch (fbErr) {
+          if (getFirebaseErrorCode(fbErr) === 'auth/operation-not-allowed') {
+            firebaseEmailProviderDisabled = true;
+            await handleLocalFallback('register');
+          } else {
+            throw fbErr;
+          }
         }
-        await registerWithEmail({ displayName, email, password });
-        setInfo('Account created! You can view your profile and live order status right here.');
       } else {
-        if (password.length < 6) {
-          setError('Please enter your password (minimum 6 characters).');
+        if (firebaseEmailProviderDisabled) {
+          await handleLocalFallback('login');
           return;
         }
-        await signInWithEmail({ email, password });
+        try {
+          await signInWithEmail({ email, password });
+          setInfo('Signed in successfully!');
+        } catch (fbErr) {
+          const code = getFirebaseErrorCode(fbErr);
+          if (code === 'auth/operation-not-allowed' || code === 'auth/invalid-credential') {
+            if (code === 'auth/operation-not-allowed') {
+              firebaseEmailProviderDisabled = true;
+            }
+            try {
+              await handleLocalFallback('login');
+            } catch (localErr) {
+              if (code === 'auth/operation-not-allowed') {
+                throw localErr;
+              }
+              throw fbErr;
+            }
+          } else {
+            throw fbErr;
+          }
+        }
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Authentication failed.';
-      if (msg.includes('operation-not-allowed')) {
-        setError(
-          'Email/Password sign-in is not yet enabled in Firebase Console. Please use Continue with Google below or enable Email/Password in Firebase Auth.',
-        );
-      } else if (msg.includes('invalid-credential') || msg.includes('wrong-password')) {
-        setError('Invalid email or password. Please check your credentials.');
-      } else if (msg.includes('email-already-in-use')) {
-        setError('An account with this email already exists. Try signing in instead.');
-      } else {
-        setError(msg);
-      }
+      setError(formatFirebaseAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -115,11 +238,13 @@ export function AuthModal({
 
   const handleGoogle = async () => {
     setError('');
+    setInfo('');
     setBusy(true);
     try {
       await signInWithGoogle();
-    } catch {
-      setError('Google sign-in was cancelled or blocked by popup settings.');
+      setInfo('Signed in with Google!');
+    } catch (err) {
+      setError(formatFirebaseAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -129,16 +254,15 @@ export function AuthModal({
     setError('');
     setBusy(true);
     try {
-      await deleteCurrentAccount();
+      if (isLocalEmailSession) {
+        await onDeleteLocalAccount();
+      } else {
+        await deleteCurrentAccount();
+      }
       setConfirmDelete(false);
       onClose();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Account deletion failed.';
-      if (msg.includes('requires-recent-login')) {
-        setError('For security, please sign out and sign back in before deleting your account.');
-      } else {
-        setError(msg);
-      }
+      setError(formatFirebaseAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -160,10 +284,10 @@ export function AuthModal({
               {currentUserEmail
                 ? currentUserDisplayName || 'My Profile & Order Status'
                 : mode === 'register'
-                  ? 'Register Customer Account'
+                  ? 'Create Customer Account'
                   : mode === 'reset'
                     ? 'Reset Your Password'
-                    : 'Customer Email Login'}
+                    : 'Customer Sign In'}
             </h2>
           </div>
           <button
@@ -178,7 +302,10 @@ export function AuthModal({
 
         <div className="p-6 overflow-y-auto space-y-5">
           {error && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2"
+            >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
               <span>{error}</span>
             </div>
@@ -290,7 +417,8 @@ export function AuthModal({
                                 Status: {getStatusLabel(order.projectStatus)}
                               </span>
                               <span className="text-slate-600">
-                                Payment: <strong>{PAYMENT_STATUS_META[order.paymentStatus].label}</strong>
+                                Payment:{' '}
+                                <strong>{PAYMENT_STATUS_META[order.paymentStatus].label}</strong>
                               </span>
                             </div>
                           </li>
@@ -312,32 +440,33 @@ export function AuthModal({
                 </div>
               ) : (
                 <div className="space-y-3">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      setError('');
-                      try {
-                        await sendPasswordReset(currentUserEmail);
-                        setInfo(`Password reset link sent to ${currentUserEmail}.`);
-                      } catch (err) {
-                        setError(
-                          err instanceof Error ? err.message : 'Could not send reset email.',
-                        );
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                    className="w-full py-2.5 px-4 rounded-xl border border-slate-300 text-xs font-semibold text-slate-800 hover:border-blue-400 hover:text-blue-700 flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <KeyRound className="w-4 h-4" aria-hidden="true" />
-                    <span>Send Password Reset Email</span>
-                  </button>
+                  {!isLocalEmailSession && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        setError('');
+                        try {
+                          await sendPasswordReset(currentUserEmail);
+                          setInfo(`Password reset link sent to ${currentUserEmail}.`);
+                        } catch (err) {
+                          setError(formatFirebaseAuthError(err));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="w-full py-2.5 px-4 rounded-xl border border-slate-300 text-xs font-semibold text-slate-800 hover:border-blue-400 hover:text-blue-700 flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <KeyRound className="w-4 h-4" aria-hidden="true" />
+                      <span>Send Password Reset Email</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
                     disabled={busy}
+                    data-testid="auth-signout-btn"
                     onClick={async () => {
                       setBusy(true);
                       try {
@@ -395,9 +524,30 @@ export function AuthModal({
           ) : (
             <div className="space-y-4">
               <p className="text-xs text-slate-600">
-                Sign in or register with your email to view your customer profile, save projects,
-                and track live order status directly from the top bar.
+                Sign in with Google for instant cloud sync, or register with your email and password
+                to view your customer profile and live order status.
               </p>
+
+              {/* Primary Firebase Google Sign-In CTA */}
+              <button
+                type="button"
+                disabled={busy}
+                data-testid="auth-google-btn"
+                onClick={() => void handleGoogle()}
+                className="w-full py-2.5 px-4 rounded-xl border-2 border-blue-200 bg-blue-50/60 text-slate-900 text-sm font-bold hover:border-blue-500 hover:bg-blue-50 disabled:opacity-60 flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <GoogleGIcon />
+                <span>{busy ? 'Opening Google Sign-In...' : 'Continue with Google'}</span>
+              </button>
+
+              <div className="relative text-center">
+                <div className="absolute inset-0 flex items-center">
+                  <div className="w-full border-t border-slate-200" />
+                </div>
+                <span className="relative bg-white px-2.5 text-[11px] text-slate-500">
+                  or continue with email &amp; password
+                </span>
+              </div>
 
               <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl text-xs font-semibold">
                 {(
@@ -410,6 +560,7 @@ export function AuthModal({
                   <button
                     key={tab.id}
                     type="button"
+                    data-testid={`auth-tab-${tab.id}`}
                     onClick={() => {
                       setMode(tab.id);
                       setError('');
@@ -430,8 +581,9 @@ export function AuthModal({
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
+                    data-testid="auth-name-input"
                     placeholder="Full Name"
-                    className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900"
+                    className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
                   />
                 )}
 
@@ -439,8 +591,9 @@ export function AuthModal({
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
+                  data-testid="auth-email-input"
                   placeholder="Email Address"
-                  className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900"
+                  className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
                 />
 
                 {mode !== 'reset' && (
@@ -448,14 +601,16 @@ export function AuthModal({
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
+                    data-testid="auth-password-input"
                     placeholder="Password (min. 6 characters)"
-                    className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900"
+                    className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
                   />
                 )}
 
                 <button
                   type="submit"
                   disabled={busy}
+                  data-testid="auth-submit-btn"
                   className="w-full py-2.5 px-4 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Mail className="w-4 h-4" aria-hidden="true" />
@@ -470,22 +625,6 @@ export function AuthModal({
                   </span>
                 </button>
               </form>
-
-              <div className="relative text-center">
-                <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-slate-200" />
-                </div>
-                <span className="relative bg-white px-2 text-[11px] text-slate-500">or</span>
-              </div>
-
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleGoogle()}
-                className="w-full py-2.5 px-4 rounded-xl border border-slate-300 bg-white text-slate-800 text-sm font-semibold hover:border-blue-400 hover:text-blue-700 cursor-pointer"
-              >
-                Continue with Google
-              </button>
             </div>
           )}
         </div>
