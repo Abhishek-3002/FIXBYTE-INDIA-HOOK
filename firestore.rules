@@ -181,6 +181,64 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidCustomerEnquiry(data) {
+      return data.keys().hasAll(['customerName', 'phone', 'email', 'serviceRequested', 'message', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['customerName', 'phone', 'email', 'serviceRequested', 'message', 'status', 'createdAt', 'updatedAt'])
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80
+        && data.phone is string && data.phone.size() == 10 && data.phone.matches('^[6-9][0-9]{9}$')
+        && data.email is string && data.email.size() <= 160
+        && data.serviceRequested is string && data.serviceRequested.size() >= 2 && data.serviceRequested.size() <= 100
+        && data.message is string && data.message.size() >= 10 && data.message.size() <= 1500
+        && data.status is string && data.status in ['NEW', 'CONTACTED', 'CONVERTED', 'REJECTED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReferralResponse(data) {
+      return data.keys().hasAll(['visitorId', 'source', 'createdAt'])
+        && data.keys().hasOnly(['visitorId', 'source', 'otherDetail', 'createdAt'])
+        && data.visitorId is string && data.visitorId.size() >= 6 && data.visitorId.size() <= 64
+        && data.source is string && data.source in [
+          'Google Search',
+          'Justdial',
+          'Instagram',
+          'Facebook',
+          'YouTube',
+          'WhatsApp',
+          'Friends / Referral',
+          'Existing Customer',
+          'Other'
+        ]
+        && (!('otherDetail' in data) || (data.otherDetail is string && data.otherDetail.size() <= 120))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPortfolioProject(data) {
+      return data.keys().hasAll(['title', 'category', 'description', 'label', 'imageUrl', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'category', 'description', 'label', 'imageUrl', 'liveUrl', 'demoId', 'statusNote', 'updatedAt'])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && data.description is string && data.description.size() >= 8 && data.description.size() <= 600
+        && data.label is string && data.label in ['Live Project', 'Approved Client Work', 'Prototype', 'Demo Project', 'Concept Design']
+        && data.imageUrl is string && data.imageUrl.size() >= 4 && data.imageUrl.size() <= 500
+        && (!('liveUrl' in data) || (data.liveUrl is string && data.liveUrl.size() <= 300))
+        && (!('demoId' in data) || (data.demoId is string && data.demoId.size() <= 60))
+        && (!('statusNote' in data) || (data.statusNote is string && data.statusNote.size() <= 200))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSoftwareDemo(data) {
+      return data.keys().hasAll(['title', 'category', 'badge', 'summary', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'category', 'badge', 'summary', 'active', 'externalUrl', 'updatedAt'])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 100
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 60
+        && data.badge is string && data.badge in ['DEMO', 'PROTOTYPE']
+        && data.summary is string && data.summary.size() >= 8 && data.summary.size() <= 400
+        && data.active is bool
+        && (!('externalUrl' in data) || (data.externalUrl is string && data.externalUrl.size() <= 300))
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
     match /admins/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
@@ -317,6 +375,50 @@ service cloud.firestore {
         && isAdmin()
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
       allow delete: if false;
+    }
+
+    match /enquiries/{enquiryId} {
+      allow get, list: if isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(enquiryId)
+        && isValidCustomerEnquiry(incoming())
+        && incoming().status == 'NEW'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(enquiryId)
+        && isValidCustomerEnquiry(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(enquiryId);
+    }
+
+    match /referralResponses/{responseId} {
+      allow get, list: if isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(responseId)
+        && isValidReferralResponse(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /portfolioProjects/{projectId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin()
+        && isValidId(projectId)
+        && isValidPortfolioProject(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(projectId);
+    }
+
+    match /softwareDemos/{demoId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin()
+        && isValidId(demoId)
+        && isValidSoftwareDemo(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(demoId);
     }
   }
 }

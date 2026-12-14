@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   BRAND_CONTACT,
@@ -7,6 +7,7 @@ import {
   DEFAULT_FAQS,
   DEFAULT_PORTFOLIO_ITEMS,
   DEFAULT_PRICING_CONFIG,
+  DEFAULT_SOFTWARE_DEMOS,
   OWNER_ADMIN_EMAIL,
   SERVICES_CATALOG,
   STANDARD_FUNCTIONS,
@@ -71,14 +72,18 @@ import type {
   PortfolioItem,
   PricingConfig,
   ProjectStatus,
+  ReferralSourceOption,
   ServiceDefinition,
   ServiceId,
+  SoftwareDemoItem,
   SupportTicket,
 } from './types/fixbyte.ts';
 import { calculateQuotation, formatINR, generateOrderCode } from './utils/pricing.ts';
 import { buildGeneralWhatsAppUrl } from './utils/whatsapp.ts';
 import { TopBar } from './components/TopBar.tsx';
 import { HomeDashboardSection } from './components/HomeDashboardSection.tsx';
+import { LiveDemosSection } from './components/LiveDemosSection.tsx';
+import { AnalyticsConsentBanner } from './components/AnalyticsConsentBanner.tsx';
 import { PricingCalculatorSection } from './components/PricingCalculatorSection.tsx';
 import { BookingSection, type WebsiteOrderPreselection } from './components/BookingSection.tsx';
 import { OrdersSection } from './components/OrdersSection.tsx';
@@ -99,6 +104,58 @@ import {
 
 const LOCAL_CUSTOMER_TOKEN_KEY = 'fixbyte_customer_token';
 const OWN_ADMIN_TOKEN_KEY = 'fixbyte_own_admin_token';
+const ANALYTICS_CONSENT_KEY = 'fixbyte_analytics_consent';
+const VISITOR_ID_KEY = 'fixbyte_visitor_id';
+const SESSION_ID_KEY = 'fixbyte_session_id';
+const REFERRAL_ANSWERED_KEY = 'fixbyte_referral_answered';
+
+function generateBrowserToken(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function getOrCreateVisitorId(): string {
+  if (typeof window === 'undefined') return 'vis_ssr';
+  const existing = window.localStorage.getItem(VISITOR_ID_KEY);
+  if (existing) return existing;
+  const created = generateBrowserToken('vis');
+  window.localStorage.setItem(VISITOR_ID_KEY, created);
+  return created;
+}
+
+function getOrCreateSessionId(): string {
+  if (typeof window === 'undefined') return 'ses_ssr';
+  const existing = window.sessionStorage.getItem(SESSION_ID_KEY);
+  if (existing) return existing;
+  const created = generateBrowserToken('ses');
+  window.sessionStorage.setItem(SESSION_ID_KEY, created);
+  return created;
+}
+
+function getSectionVirtualPath(section: AppSection): string {
+  switch (section) {
+    case 'dashboard':
+      return '/';
+    case 'demos':
+      return '/demos';
+    case 'services':
+      return '/services';
+    case 'book':
+      return '/book';
+    case 'orders':
+      return '/orders';
+    case 'payments':
+      return '/payments';
+    case 'maya':
+      return '/maya';
+    case 'support':
+      return '/support';
+    case 'own':
+      return '/own';
+  }
+}
 
 const DEFAULT_FUNCTIONS = [
   'user_login',
@@ -120,14 +177,31 @@ const DEFAULT_MAYA_CONFIG: MayaAdminConfig = {
 };
 
 function getInitialSectionFromPath(): AppSection {
-  if (typeof window !== 'undefined' && window.location.pathname.toLowerCase() === '/own') {
-    return 'own';
+  if (typeof window !== 'undefined') {
+    const pathname = window.location.pathname.toLowerCase();
+    if (pathname === '/own') return 'own';
+    if (pathname === '/demos') return 'demos';
   }
   return 'dashboard';
 }
 
 export default function App() {
   const [activeSection, setActiveSection] = useState<AppSection>(getInitialSectionFromPath);
+  const [activeDemoId, setActiveDemoId] = useState<string | null>(null);
+  const [softwareDemos, setSoftwareDemos] = useState<SoftwareDemoItem[]>(DEFAULT_SOFTWARE_DEMOS);
+  const [visitorId] = useState<string>(() => getOrCreateVisitorId());
+  const [sessionId] = useState<string>(() => getOrCreateSessionId());
+  const [analyticsConsent, setAnalyticsConsent] = useState<'unset' | 'accepted' | 'declined'>(() => {
+    if (typeof window === 'undefined') return 'unset';
+    const stored = window.localStorage.getItem(ANALYTICS_CONSENT_KEY);
+    if (stored === 'accepted' || stored === 'declined') return stored;
+    return 'unset';
+  });
+  const [referralAnswered, setReferralAnswered] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(window.localStorage.getItem(REFERRAL_ANSWERED_KEY));
+  });
+  const lastTrackedPathRef = useRef<string | null>(null);
   const [ownAdminToken, setOwnAdminToken] = useState<string | null>(null);
   const [ownVerifiedEmail, setOwnVerifiedEmail] = useState<string>(OWNER_ADMIN_EMAIL);
   const [services, setServices] = useState<ServiceDefinition[]>(SERVICES_CATALOG);
@@ -193,6 +267,95 @@ export default function App() {
   useEffect(() => {
     void testFirestoreConnection();
   }, []);
+
+  // Hydrate Admin-managed portfolio items and live demos from persistent backend
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/portfolio')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { items?: PortfolioItem[] } | null) => {
+        if (!cancelled && data?.items && data.items.length > 0) {
+          setPortfolioItems(data.items);
+        }
+      })
+      .catch(() => {});
+
+    fetch('/api/demos')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { items?: SoftwareDemoItem[]; demos?: SoftwareDemoItem[] } | null) => {
+        const list = data?.items ?? data?.demos;
+        if (!cancelled && list && list.length > 0) {
+          setSoftwareDemos(list);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Privacy-friendly first-party visitor tracking (only after visitor accepts analytics; never tracks /own)
+  useEffect(() => {
+    if (analyticsConsent !== 'accepted' || activeSection === 'own') return;
+    if (typeof window === 'undefined') return;
+
+    const virtualPath = getSectionVirtualPath(activeSection);
+    if (lastTrackedPathRef.current === virtualPath) return;
+    lastTrackedPathRef.current = virtualPath;
+
+    const landingKey = 'fixbyte_landing_page';
+    let landingPage = window.sessionStorage.getItem(landingKey);
+    if (!landingPage) {
+      landingPage = virtualPath;
+      window.sessionStorage.setItem(landingKey, landingPage);
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const utmSource = params.get('utm_source') || '';
+    const timezone =
+      typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+        ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+        : '';
+
+    fetch('/api/analytics/track', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        consent: true,
+        visitorId,
+        sessionId,
+        path: virtualPath,
+        landingPage,
+        referrer: document.referrer || '',
+        utmSource,
+        timezone,
+      }),
+    }).catch(() => {});
+  }, [analyticsConsent, activeSection, visitorId, sessionId]);
+
+  // Live active visitor heartbeat (every 60s while tab is visible and visitor consented)
+  useEffect(() => {
+    if (analyticsConsent !== 'accepted' || activeSection === 'own') return;
+    if (typeof window === 'undefined') return;
+
+    const sendHeartbeat = () => {
+      if (document.visibilityState !== 'visible') return;
+      fetch('/api/analytics/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          consent: true,
+          visitorId,
+          sessionId,
+          path: getSectionVirtualPath(activeSection),
+        }),
+      }).catch(() => {});
+    };
+
+    const timer = window.setInterval(sendHeartbeat, 60000);
+    return () => window.clearInterval(timer);
+  }, [analyticsConsent, activeSection, visitorId, sessionId]);
 
   // Restore saved local customer email session (supports both Express backend and static-host browser mode)
   useEffect(() => {
@@ -419,12 +582,38 @@ export default function App() {
   const handleNavigate = (section: AppSection) => {
     setActiveSection(section);
     if (typeof window !== 'undefined') {
-      const targetPath = section === 'own' ? '/own' : '/';
+      const targetPath = section === 'own' ? '/own' : section === 'demos' ? '/demos' : '/';
       if (window.location.pathname !== targetPath) {
         window.history.pushState({ section }, '', targetPath);
       }
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenDemos = (demoId?: string) => {
+    setActiveDemoId(demoId ?? null);
+    handleNavigate('demos');
+  };
+
+  const handleAcceptAnalytics = () => {
+    setAnalyticsConsent('accepted');
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(ANALYTICS_CONSENT_KEY, 'accepted');
+    }
+  };
+
+  const handleDeclineAnalytics = () => {
+    setAnalyticsConsent('declined');
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(ANALYTICS_CONSENT_KEY, 'declined');
+    }
+  };
+
+  const handleReferralAnswered = (source: ReferralSourceOption) => {
+    setReferralAnswered(true);
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(REFERRAL_ANSWERED_KEY, source);
+    }
   };
 
   const handleLockOwnDesk = async () => {
@@ -1065,16 +1254,41 @@ export default function App() {
           <HomeDashboardSection
             config={dashboardConfig}
             portfolioItems={portfolioItems}
+            softwareDemos={softwareDemos}
+            faqs={faqs}
             approvedReviews={approvedReviews}
             userEmail={activeCustomerEmail}
             userDisplayName={activeCustomerDisplayName}
             customerOrders={orders}
+            visitorId={visitorId}
+            referralAnswered={referralAnswered}
+            onReferralAnswered={handleReferralAnswered}
             onExploreServices={handleExploreServicesFromDashboard}
             onCustomiseService={handleProceedToBooking}
+            onOpenDemos={handleOpenDemos}
             onOpenProjects={() => handleNavigate('orders')}
             onOpenMaya={() => handleNavigate('maya')}
             onOpenSupport={() => handleNavigate('support')}
             onOpenAccount={handleOpenAuthModal}
+          />
+        )}
+
+        {activeSection === 'demos' && (
+          <LiveDemosSection
+            demos={softwareDemos}
+            initialDemoId={activeDemoId}
+            onRequestCustomBuild={(serviceName) => {
+              const lower = serviceName.toLowerCase();
+              if (lower.includes('billing') || lower.includes('gst')) {
+                handleProceedToBooking('billing_software_setup');
+              } else if (lower.includes('crm')) {
+                handleProceedToBooking('crm_management');
+              } else if (lower.includes('hotel')) {
+                handleProceedToBooking('hotel_management');
+              } else {
+                handleProceedToBooking('business_software');
+              }
+            }}
           />
         )}
 
@@ -1266,11 +1480,13 @@ export default function App() {
 
         {activeSection === 'own' && ownAdminToken && (
           <AdminDeskSection
+            ownAdminToken={ownAdminToken}
             verifiedOwnerEmail={ownVerifiedEmail}
             onLockOwnDesk={handleLockOwnDesk}
             orders={orders}
             payments={payments}
             services={services}
+            softwareDemos={softwareDemos}
             pricingConfig={pricingConfig}
             websitePackages={websitePackages}
             websiteFeatures={websiteFeatures}
@@ -1389,6 +1605,11 @@ export default function App() {
                 prev.map((c) => (c.id === cbId ? { ...c, status: 'completed' } : c)),
               );
             }}
+            onPortfolioSynced={(items) => setPortfolioItems(items)}
+            onDemosSynced={(items) => setSoftwareDemos(items)}
+            onLogAdminAudit={(action, target, details) => {
+              void appendAudit(action, target, details);
+            }}
           />
         )}
       </main>
@@ -1470,6 +1691,12 @@ export default function App() {
           </div>
         </div>
       </footer>
+      {/* Privacy Notice & First-Party Analytics Consent Banner */}
+      <AnalyticsConsentBanner
+        visible={analyticsConsent === 'unset' && activeSection !== 'own'}
+        onAccept={handleAcceptAnalytics}
+        onDecline={handleDeclineAnalytics}
+      />
     </div>
   );
 }

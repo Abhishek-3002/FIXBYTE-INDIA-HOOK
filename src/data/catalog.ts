@@ -9,6 +9,7 @@ import type {
   ProjectStatus,
   SeparateQuoteAddon,
   ServiceDefinition,
+  SoftwareDemoItem,
   StandardFunctionOption,
 } from '../types/fixbyte.ts';
 
@@ -49,6 +50,10 @@ export const PRICING_CONSTANTS = {
 export const HERO_IMAGE_PATH = '/src/assets/images/hero_fixbyte_studio_1797076626777.jpg';
 export const ANDROID_IMAGE_PATH = '/src/assets/images/service_android_app_1797076624984.jpg';
 export const SOFTWARE_IMAGE_PATH = '/src/assets/images/service_business_software_1797076625329.jpg';
+export const CMADD2_IMAGE_PATH = '/src/assets/images/cmadd2_medical_portal_1797233090430.jpg';
+export const FIXBYTE_SITE_IMAGE_PATH = '/src/assets/images/fixbyte_agency_site_1797233089775.jpg';
+export const VTS_SITE_IMAGE_PATH = '/src/assets/images/vts_client_website_1797233090367.jpg';
+export const BIZDESK_CRM_IMAGE_PATH = '/src/assets/images/bizdesk_crm_dashboard_1797233091044.jpg';
 
 export const SERVICES_CATALOG: ServiceDefinition[] = [
   {
@@ -214,6 +219,78 @@ export const SERVICES_CATALOG: ServiceDefinition[] = [
       'Web and marketplace-ready exports',
     ],
     turnaround: '1 – 3 business days',
+    supportsFunctionCalculator: false,
+    enabled: true,
+  },
+  {
+    id: 'ecommerce_website',
+    name: 'E-commerce Websites',
+    shortName: 'E-commerce Web',
+    category: 'additional',
+    basePrice: null,
+    startingLabel: 'Custom Estimate',
+    summary:
+      'Complete online storefront with product catalogs, cart & checkout flow, order dashboard, and WhatsApp order notifications.',
+    deliverables: [
+      'Product catalog, categories & variants',
+      'Cart, order placement & admin management',
+      'Mobile-first checkout & WhatsApp alerts',
+    ],
+    turnaround: '7 – 14 business days',
+    supportsFunctionCalculator: false,
+    enabled: true,
+  },
+  {
+    id: 'crm_software',
+    name: 'CRM Software',
+    shortName: 'CRM Software',
+    category: 'additional',
+    basePrice: 5000,
+    startingLabel: '₹5,000',
+    summary:
+      'Lead pipelines, follow-up reminders, customer records, quotation tracking, and sales conversion reports tailored to your team.',
+    deliverables: [
+      'Lead capture & stage-wise pipeline board',
+      'Customer directory & follow-up log',
+      'Role-based staff access & CSV exports',
+    ],
+    turnaround: '7 – 14 business days',
+    supportsFunctionCalculator: false,
+    enabled: true,
+  },
+  {
+    id: 'hotel_software',
+    name: 'Hotel Website and Management Software',
+    shortName: 'Hotel Software',
+    category: 'additional',
+    basePrice: null,
+    startingLabel: 'Custom Estimate',
+    summary:
+      'Direct booking hotel website paired with room inventory board, check-in/out desk, tariff billing, and housekeeping status.',
+    deliverables: [
+      'Room showcase website with booking enquiry',
+      'Live room availability & check-in desk',
+      'Guest folio & printable GST invoice',
+    ],
+    turnaround: '7 – 14 business days',
+    supportsFunctionCalculator: false,
+    enabled: true,
+  },
+  {
+    id: 'business_digital_solutions',
+    name: 'Business Digital Solutions',
+    shortName: 'Digital Solutions',
+    category: 'additional',
+    basePrice: null,
+    startingLabel: 'Custom Estimate',
+    summary:
+      'End-to-end digital modernization combining web presence, WhatsApp workflows, analytics tracking, and operational automation.',
+    deliverables: [
+      'Digital audit & workflow roadmap',
+      'Integrated web, enquiry & CRM tooling',
+      'Ongoing technical guidance & handover',
+    ],
+    turnaround: '5 – 12 business days',
     supportsFunctionCalculator: false,
     enabled: true,
   },
@@ -588,49 +665,158 @@ export const DEFAULT_DASHBOARD_CONFIG: DashboardConfig = {
 
 export const DEFAULT_PORTFOLIO_ITEMS: PortfolioItem[] = [
   {
-    id: 'port-concept-1',
-    title: 'Modern Business Web Presence',
-    category: 'Website Development',
+    id: 'port-cmadd2',
+    title: 'CMADD2 – Medical Distribution Website',
+    category: 'Healthcare & Distribution Web',
     description:
-      'Clean, mobile-responsive company website layout featuring service showcases, WhatsApp enquiry actions, and structured contact journeys.',
-    label: 'Concept Design',
-    imageUrl: '/src/assets/images/hero_fixbyte_studio_1797076626777.jpg',
+      'Dedicated medical wholesale distribution web platform built for pharmaceutical stock browsing, distributor enquiries, and fast mobile access for pharmacy buyers.',
+    label: 'Live Project',
+    imageUrl: CMADD2_IMAGE_PATH,
+    technologies: ['React', 'TypeScript', 'Tailwind CSS', 'Vercel'],
+    liveUrl: 'https://cmadd-2.vercel.app/',
+    demoId: 'demo-medical',
     highlights: [
-      'Responsive desktop & mobile layout architecture',
-      'Direct WhatsApp & enquiry form lead capture',
-      'Structured navigation designed for clarity and trust',
+      'Live deployed medical distribution portal',
+      'Responsive catalog layout for pharmacy buyers',
+      'Fast mobile-first enquiry and ordering UX',
     ],
     featured: true,
   },
   {
-    id: 'port-concept-2',
-    title: 'Android Customer Booking Experience',
-    category: 'Android App Development',
+    id: 'port-fixbyte-official',
+    title: 'FIXBYTE INDIA – Official Agency Website',
+    category: 'IT Agency & SaaS Platform',
     description:
-      'Touch-friendly Android application concept built for local businesses to accept bookings, manage customer profiles, and share real-time progress updates.',
-    label: 'Demo Project',
-    imageUrl: '/src/assets/images/service_android_app_1797076624984.jpg',
+      'Official FIXBYTE INDIA web platform featuring interactive service builders, transparent software & website pricing, customer order tracking, Maya AI assistant, and 2FA Admin Desk.',
+    label: 'Live Project',
+    imageUrl: FIXBYTE_SITE_IMAGE_PATH,
+    technologies: ['React', 'TypeScript', 'Express', 'Firebase'],
+    liveUrl: 'SELF_ORIGIN',
+    demoId: 'demo-business',
     highlights: [
-      'Intuitive mobile booking and order tracking flow',
-      'Clean white-and-blue customer interface',
-      'Integrated notification and support screens',
+      'Click-to-customise website & software calculators',
+      'Customer account hub, UPI QR & Bikaner cash checkout',
+      'Real-time visitor analytics & protected Owner Admin Desk',
     ],
     featured: true,
   },
   {
-    id: 'port-concept-3',
-    title: 'Counter Billing & Operations Suite',
-    category: 'Custom Software Development',
+    id: 'port-vts-client',
+    title: 'VTS – Client Website',
+    category: 'Business Website Development',
     description:
-      'Structured desktop and web business software concept for managing daily invoices, inventory tracking, customer directories, and organized reporting.',
-    label: 'Concept Design',
-    imageUrl: '/src/assets/images/service_business_software_1797076625329.jpg',
+      'Custom-engineered corporate client website crafted for clean service presentation, structured enquiries, and responsive performance across desktop and mobile devices.',
+    label: 'Approved Client Work',
+    imageUrl: VTS_SITE_IMAGE_PATH,
+    technologies: ['React', 'TypeScript', 'Responsive UI'],
+    liveUrl: '',
+    statusNote: 'Live URL can be verified & linked anytime from Admin Portfolio Management.',
     highlights: [
-      'Printable GST-ready invoice workflow',
-      'Centralized customer and stock register',
-      'Role-based operator access and exportable summaries',
+      'Clean corporate structure built to client specifications',
+      'Mobile-responsive pages with direct enquiry workflows',
+      'SEO-ready markup and fast asset delivery',
     ],
     featured: true,
+  },
+  {
+    id: 'port-bizdesk-crm',
+    title: 'BIZDESK CRM – Business Management Software',
+    category: 'CRM & Business Software',
+    description:
+      'Interactive CRM and business operations software prototype featuring lead pipeline stages, customer follow-up tracking, and real-time conversion metrics.',
+    label: 'Prototype',
+    imageUrl: BIZDESK_CRM_IMAGE_PATH,
+    technologies: ['React', 'TypeScript', 'CRM Pipeline', 'Analytics'],
+    liveUrl: '',
+    demoId: 'demo-crm',
+    statusNote: 'Interactive DEMO / PROTOTYPE available — test live with sample data.',
+    highlights: [
+      'Lead management & stage-wise pipeline tracking',
+      'Zero-signup interactive browser demonstration',
+      'Customizable for sales teams, distributors & agencies',
+    ],
+    featured: true,
+  },
+];
+
+export const DEFAULT_SOFTWARE_DEMOS: SoftwareDemoItem[] = [
+  {
+    id: 'demo-crm',
+    slug: 'bizdesk-crm',
+    title: 'CRM Software (BizDesk CRM)',
+    category: 'Sales & Leads',
+    badge: 'PROTOTYPE',
+    summary:
+      'Manage leads, move prospects across pipeline stages, track deal value, and log follow-up notes with zero setup.',
+    highlights: ['Add & search leads', 'Move pipeline stages live', 'Estimated pipeline value'],
+    builtInType: 'crm',
+    active: true,
+    updatedAt: '2026-12-13T00:00:00.000Z',
+  },
+  {
+    id: 'demo-billing',
+    slug: 'gst-billing',
+    title: 'Billing Software (GST Counter)',
+    category: 'Invoicing & GST',
+    badge: 'DEMO',
+    summary:
+      'Create itemized GST invoices with live CGST/SGST tax breakdown, discount calculation, and instant printable receipt preview.',
+    highlights: ['Add/remove invoice line items', 'Automatic CGST + SGST math', 'Print-ready bill summary'],
+    builtInType: 'billing',
+    active: true,
+    updatedAt: '2026-12-13T00:00:00.000Z',
+  },
+  {
+    id: 'demo-inventory',
+    slug: 'inventory-manager',
+    title: 'Inventory Management Software',
+    category: 'Stock & Warehouse',
+    badge: 'DEMO',
+    summary:
+      'Track product SKUs, record live stock-in and stock-out movements, add new items, and spot low-stock reorder alerts instantly.',
+    highlights: ['One-click Stock In / Stock Out', 'Automatic low-stock alerts', 'Total stock valuation'],
+    builtInType: 'inventory',
+    active: true,
+    updatedAt: '2026-12-13T00:00:00.000Z',
+  },
+  {
+    id: 'demo-medical',
+    slug: 'medical-distributor',
+    title: 'Medical Distributor Management Software',
+    category: 'Pharma & Wholesale',
+    badge: 'DEMO',
+    summary:
+      'Batch-and-expiry aware pharmaceutical distribution desk with wholesale PTR/PTS margins and instant chemist order builder.',
+    highlights: ['Batch & expiry tracking', 'Chemist wholesale order cart', 'GST & margin preview'],
+    builtInType: 'medical',
+    active: true,
+    updatedAt: '2026-12-13T00:00:00.000Z',
+  },
+  {
+    id: 'demo-hotel',
+    slug: 'hotel-management',
+    title: 'Hotel Management Software',
+    category: 'Hospitality Desk',
+    badge: 'PROTOTYPE',
+    summary:
+      'Visual room availability board (Available / Occupied / Cleaning) with instant guest check-in, check-out, and night-tariff billing.',
+    highlights: ['Live room status grid', 'Quick check-in & check-out', 'Auto room tariff calculator'],
+    builtInType: 'hotel',
+    active: true,
+    updatedAt: '2026-12-13T00:00:00.000Z',
+  },
+  {
+    id: 'demo-business',
+    slug: 'business-management',
+    title: 'Business Management Software',
+    category: 'Operations & Cashbook',
+    badge: 'PROTOTYPE',
+    summary:
+      'Unified daily operations desk combining income/expense cashbook entries, staff attendance toggles, and net daily cashflow.',
+    highlights: ['Live income & expense ledger', 'Staff attendance check-in', 'Real-time net cash summary'],
+    builtInType: 'business',
+    active: true,
+    updatedAt: '2026-12-13T00:00:00.000Z',
   },
 ];
 

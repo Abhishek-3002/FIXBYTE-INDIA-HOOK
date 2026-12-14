@@ -29,18 +29,22 @@ import {
 
 const fnIds = (count: number) => STANDARD_FUNCTIONS.slice(0, count).map((f) => f.id);
 
-test('All 9 FIXBYTE INDIA business services exist in catalog', () => {
-  assert.equal(SERVICES_CATALOG.length, 9);
+test('All core and expanded FIXBYTE INDIA business services exist in catalog', () => {
+  assert.equal(SERVICES_CATALOG.length, 13);
   const names = SERVICES_CATALOG.map((s) => s.name);
   assert.ok(names.includes('Business Website Development'));
+  assert.ok(names.includes('E-commerce Websites'));
   assert.ok(names.includes('Android App Development'));
   assert.ok(names.includes('Software Development'));
+  assert.ok(names.includes('CRM Software'));
+  assert.ok(names.includes('Hotel Website and Management Software'));
   assert.ok(names.includes('Logo Design'));
   assert.ok(names.includes('Graphic Design'));
   assert.ok(names.includes('Social Media Creatives'));
   assert.ok(names.includes('Billing and Business Software Setup'));
   assert.ok(names.includes('Video Editing'));
   assert.ok(names.includes('Photo Editing'));
+  assert.ok(names.includes('Business Digital Solutions'));
 });
 
 test('Software base ₹5,000 and Android base ₹4,000 include 5 functions; 8 functions adds ₹1,500', () => {
@@ -222,11 +226,15 @@ test('UPI QR URI encodes official UPI ID 8000540156@YBL and Home Dashboard start
   assert.ok(uri.includes('tr=FB-2612-8811'));
   assert.equal(BRAND_CONTACT.upiNumber, '8000540156');
 
-  // Strict honesty: zero fake testimonials by default, and all default portfolio entries explicitly labeled Concept/Demo
+  // Strict honesty: zero fake testimonials by default, CMADD2 uses verified live URL, VTS does not invent an unverified URL, BIZDESK CRM is marked Prototype
   assert.equal(DEMO_REVIEWS.length, 0);
-  for (const item of DEFAULT_PORTFOLIO_ITEMS) {
-    assert.ok(item.label === 'Concept Design' || item.label === 'Demo Project');
-  }
+  const cmadd2 = DEFAULT_PORTFOLIO_ITEMS.find((p) => p.id === 'port-cmadd2');
+  assert.equal(cmadd2?.liveUrl, 'https://cmadd-2.vercel.app/');
+  const vts = DEFAULT_PORTFOLIO_ITEMS.find((p) => p.id === 'port-vts-client');
+  assert.equal(vts?.liveUrl, '');
+  const bizdesk = DEFAULT_PORTFOLIO_ITEMS.find((p) => p.id === 'port-bizdesk-crm');
+  assert.equal(bizdesk?.label, 'Prototype');
+  assert.equal(bizdesk?.demoId, 'demo-crm');
 });
 
 test('formatINR, mobile validation, payment reference, support ticket, and WhatsApp URL work cleanly', () => {

@@ -8,4 +8,4 @@ coverage/
 !.env.example
 .own-admin-vault.json
 .customer-accounts.json
-
+.fixbyte-platform-db.json

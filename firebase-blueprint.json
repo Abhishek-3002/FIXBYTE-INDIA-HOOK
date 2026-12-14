@@ -181,6 +181,76 @@
         "role": { "type": "string", "enum": ["admin"] }
       },
       "required": ["role"]
+    },
+    "CustomerEnquiry": {
+      "title": "Customer Project Enquiry",
+      "description": "Lead enquiry submitted by customers; readable and manageable strictly by verified FIXBYTE INDIA Admins.",
+      "type": "object",
+      "properties": {
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "phone": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[6-9][0-9]{9}$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "serviceRequested": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "message": { "type": "string", "minLength": 10, "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["NEW", "CONTACTED", "CONVERTED", "REJECTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerName", "phone", "email", "serviceRequested", "message", "status", "createdAt", "updatedAt"]
+    },
+    "ReferralResponse": {
+      "title": "Customer Discovery Referral Response",
+      "description": "How-did-you-find-us survey record readable strictly by verified Admins.",
+      "type": "object",
+      "properties": {
+        "visitorId": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "source": {
+          "type": "string",
+          "enum": [
+            "Google Search",
+            "Justdial",
+            "Instagram",
+            "Facebook",
+            "YouTube",
+            "WhatsApp",
+            "Friends / Referral",
+            "Existing Customer",
+            "Other"
+          ]
+        },
+        "otherDetail": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["visitorId", "source", "createdAt"]
+    },
+    "PortfolioProject": {
+      "title": "Portfolio Project",
+      "description": "Publicly visible FIXBYTE INDIA portfolio showcase entry managed exclusively by Admins.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 8, "maxLength": 600 },
+        "label": { "type": "string", "enum": ["Live Project", "Approved Client Work", "Prototype", "Demo Project", "Concept Design"] },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "liveUrl": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "description", "label", "imageUrl", "updatedAt"]
+    },
+    "SoftwareDemo": {
+      "title": "Interactive Software Demo",
+      "description": "Publicly visible interactive software demonstration entry managed exclusively by Admins.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "badge": { "type": "string", "enum": ["DEMO", "PROTOTYPE"] },
+        "summary": { "type": "string", "minLength": 8, "maxLength": 400 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "badge", "summary", "active", "updatedAt"]
     }
   },
   "firestore": {
@@ -211,6 +281,22 @@
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRole" },
       "description": "Read-only admin registry checked for payment verification and order acceptance."
+    },
+    "/enquiries/{enquiryId}": {
+      "schema": { "$ref": "#/entities/CustomerEnquiry" },
+      "description": "Customer project enquiries containing contact PII; strictly admin-readable only."
+    },
+    "/referralResponses/{responseId}": {
+      "schema": { "$ref": "#/entities/ReferralResponse" },
+      "description": "Customer discovery responses; strictly admin-readable only."
+    },
+    "/portfolioProjects/{projectId}": {
+      "schema": { "$ref": "#/entities/PortfolioProject" },
+      "description": "Publicly readable FIXBYTE INDIA portfolio entries; admin-only writes."
+    },
+    "/softwareDemos/{demoId}": {
+      "schema": { "$ref": "#/entities/SoftwareDemo" },
+      "description": "Publicly readable software demo catalog; admin-only writes."
     }
   }
 }

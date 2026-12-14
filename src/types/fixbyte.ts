@@ -38,6 +38,7 @@ export type ProjectStatus =
 export type AppSection =
   | 'dashboard'
   | 'services'
+  | 'demos'
   | 'book'
   | 'orders'
   | 'payments'
@@ -226,10 +227,128 @@ export interface PortfolioItem {
   title: string;
   category: string;
   description: string;
-  label: 'Concept Design' | 'Demo Project' | 'Approved Client Work';
+  label: 'Concept Design' | 'Demo Project' | 'Approved Client Work' | 'Live Project' | 'Prototype';
   imageUrl: string;
   highlights: string[];
+  technologies?: string[];
+  liveUrl?: string;
+  demoId?: string;
+  statusNote?: string;
   featured: boolean;
+}
+
+export type SoftwareDemoBuiltInType =
+  | 'crm'
+  | 'billing'
+  | 'inventory'
+  | 'medical'
+  | 'hotel'
+  | 'business'
+  | 'custom';
+
+export interface SoftwareDemoItem {
+  id: string;
+  slug: string;
+  title: string;
+  category: string;
+  badge: 'DEMO' | 'PROTOTYPE';
+  summary: string;
+  highlights: string[];
+  builtInType: SoftwareDemoBuiltInType;
+  externalUrl?: string;
+  active: boolean;
+  updatedAt: string;
+}
+
+export type ReferralSourceOption =
+  | 'Google Search'
+  | 'Justdial'
+  | 'Instagram'
+  | 'Facebook'
+  | 'YouTube'
+  | 'WhatsApp'
+  | 'Friends / Referral'
+  | 'Existing Customer'
+  | 'Other';
+
+export interface ReferralResponseRecord {
+  id: string;
+  visitorId: string;
+  source: ReferralSourceOption;
+  otherDetail?: string;
+  createdAt: string;
+}
+
+export type EnquiryStatus = 'NEW' | 'CONTACTED' | 'CONVERTED' | 'REJECTED';
+
+export interface CustomerEnquiry {
+  id: string;
+  customerName: string;
+  phone: string;
+  email: string;
+  serviceRequested: string;
+  message: string;
+  status: EnquiryStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AnalyticsRange = 'daily' | 'weekly' | 'monthly';
+
+export interface VisitorEventRecord {
+  id: string;
+  visitorId: string;
+  sessionId: string;
+  path: string;
+  landingPage: string;
+  referrer: string;
+  trafficSource: string;
+  device: 'Mobile' | 'Tablet' | 'Desktop';
+  browser: string;
+  os: string;
+  location: string;
+  createdAt: string;
+}
+
+export interface AnalyticsBucketPoint {
+  key: string;
+  label: string;
+  visitors: number;
+  uniqueVisitors: number;
+  pageViews: number;
+}
+
+export interface AnalyticsBreakdownItem {
+  label: string;
+  count: number;
+  percentage: number;
+}
+
+export interface AnalyticsSummary {
+  range: AnalyticsRange;
+  generatedAt: string;
+  totals: {
+    totalVisitors: number;
+    uniqueVisitors: number;
+    todayVisitors: number;
+    liveActiveVisitors: number;
+    totalPageViews: number;
+    totalEnquiries: number;
+    convertedEnquiries: number;
+    newCustomers: number;
+    conversionRate: number;
+    totalReferralResponses: number;
+  };
+  series: AnalyticsBucketPoint[];
+  devices: AnalyticsBreakdownItem[];
+  browsers: AnalyticsBreakdownItem[];
+  operatingSystems: AnalyticsBreakdownItem[];
+  locations: AnalyticsBreakdownItem[];
+  landingPages: AnalyticsBreakdownItem[];
+  popularPages: AnalyticsBreakdownItem[];
+  trafficSources: AnalyticsBreakdownItem[];
+  referralSources: AnalyticsBreakdownItem[];
+  recentVisits: VisitorEventRecord[];
 }
 
 export interface DashboardConfig {

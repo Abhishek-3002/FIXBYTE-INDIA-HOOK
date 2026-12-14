@@ -1,13 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  BarChart3,
   Bot,
   Check,
   CheckCircle2,
   ClipboardCheck,
   CreditCard,
   FileClock,
+  FileSpreadsheet,
+  FlaskConical,
+  FolderKanban,
   Globe,
   HelpCircle,
+  Inbox,
   LayoutDashboard,
   LayoutTemplate,
   Layers,
@@ -34,12 +39,16 @@ import {
 } from '../data/catalog.ts';
 import type { WebsiteFeatureOption, WebsitePackage } from '../data/websitePackages.ts';
 import type {
+  AnalyticsRange,
+  AnalyticsSummary,
   AuditLogEntry,
   BookingOrder,
   CallbackRequest,
   CouponCode,
+  CustomerEnquiry,
   CustomerReview,
   DashboardConfig,
+  EnquiryStatus,
   FaqItem,
   MayaAdminConfig,
   MayaConversationLog,
@@ -49,16 +58,27 @@ import type {
   PricingConfig,
   ProjectStatus,
   ServiceDefinition,
+  SoftwareDemoItem,
   SupportTicket,
 } from '../types/fixbyte.ts';
 import { formatINR } from '../utils/pricing.ts';
+import {
+  AdminAnalyticsView,
+  AdminDemosManagementView,
+  AdminEnquiriesView,
+  AdminOverviewAnalyticsStrip,
+  AdminPortfolioManagementView,
+  AdminReportsView,
+} from './AdminPlatformPanel.tsx';
 
 interface AdminDeskSectionProps {
+  ownAdminToken: string;
   verifiedOwnerEmail: string;
   onLockOwnDesk: () => Promise<void>;
   orders: BookingOrder[];
   payments: PaymentRecord[];
   services: ServiceDefinition[];
+  softwareDemos: SoftwareDemoItem[];
   pricingConfig: PricingConfig;
   websitePackages: WebsitePackage[];
   websiteFeatures: WebsiteFeatureOption[];
@@ -101,10 +121,18 @@ interface AdminDeskSectionProps {
   onDeleteFaq: (faqId: string) => void;
   onResolveTicket: (ticketId: string) => Promise<void>;
   onCompleteCallback: (callbackId: string) => void;
+  onPortfolioSynced: (items: PortfolioItem[]) => void;
+  onDemosSynced: (items: SoftwareDemoItem[]) => void;
+  onLogAdminAudit?: (action: string, target: string, details: string) => void;
 }
 
 type AdminTab =
   | 'overview'
+  | 'analytics'
+  | 'enquiries'
+  | 'portfolio_mgmt'
+  | 'demos_mgmt'
+  | 'reports'
   | 'orders'
   | 'payments'
   | 'services'
@@ -115,11 +143,13 @@ type AdminTab =
   | 'audit';
 
 export function AdminDeskSection({
+  ownAdminToken,
   verifiedOwnerEmail,
   onLockOwnDesk,
   orders,
   payments,
   services,
+  softwareDemos,
   pricingConfig,
   websitePackages,
   websiteFeatures,
@@ -157,11 +187,322 @@ export function AdminDeskSection({
   onDeleteFaq,
   onResolveTicket,
   onCompleteCallback,
+  onPortfolioSynced,
+  onDemosSynced,
+  onLogAdminAudit,
 }: AdminDeskSectionProps) {
-  const [activeTab, setActiveTab] = useState<AdminTab>('orders');
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [paymentSearch, setPaymentSearch] = useState('');
   const [cashReceiptInputs, setCashReceiptInputs] = useState<Record<string, string>>({});
+
+  // Live Platform Analytics, Enquiries, Portfolio & Demos state
+  const isBrowserFallbackMode = ownAdminToken.startsWith('browser_own_');
+  const [analyticsRange, setAnalyticsRange] = useState<AnalyticsRange>('daily');
+  const [analyticsSummary, setAnalyticsSummary] = useState<AnalyticsSummary | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [enquiries, setEnquiries] = useState<CustomerEnquiry[]>([]);
+  const [platformNotice, setPlatformNotice] = useState('');
+
+  const loadAnalyticsSummary = useCallback(
+    async (rangeToFetch: AnalyticsRange) => {
+      if (!ownAdminToken || isBrowserFallbackMode) return;
+      setAnalyticsLoading(true);
+      try {
+        const res = await fetch(`/api/admin/analytics/summary?range=${rangeToFetch}`, {
+          headers: { Authorization: `Bearer ${ownAdminToken}` },
+        });
+        if (!res.ok) {
+          throw new Error('Could not load visitor analytics.');
+        }
+        const data = (await res.json()) as AnalyticsSummary;
+        setAnalyticsSummary(data);
+        setPlatformNotice('');
+      } catch {
+        setPlatformNotice(
+          'Live server analytics API is unreachable on this host. Deploy the Node server to persist visitor stats across devices.',
+        );
+      } finally {
+        setAnalyticsLoading(false);
+      }
+    },
+    [ownAdminToken, isBrowserFallbackMode],
+  );
+
+  const loadEnquiries = useCallback(async () => {
+    if (!ownAdminToken || isBrowserFallbackMode) return;
+    try {
+      const res = await fetch('/api/admin/enquiries', {
+        headers: { Authorization: `Bearer ${ownAdminToken}` },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          items?: CustomerEnquiry[];
+          enquiries?: CustomerEnquiry[];
+        };
+        const list = data.items ?? data.enquiries;
+        if (Array.isArray(list)) {
+          setEnquiries(list);
+        }
+      }
+    } catch {
+      // Ignore silent fetch error on static host
+    }
+  }, [ownAdminToken, isBrowserFallbackMode]);
+
+  const loadManagedAssets = useCallback(async () => {
+    if (!ownAdminToken || isBrowserFallbackMode) return;
+    try {
+      const [pfRes, demoRes] = await Promise.all([
+        fetch('/api/admin/portfolio', { headers: { Authorization: `Bearer ${ownAdminToken}` } }),
+        fetch('/api/admin/demos', { headers: { Authorization: `Bearer ${ownAdminToken}` } }),
+      ]);
+      if (pfRes.ok) {
+        const pfData = (await pfRes.json()) as { items?: PortfolioItem[] };
+        if (Array.isArray(pfData.items)) {
+          onPortfolioSynced(pfData.items);
+        }
+      }
+      if (demoRes.ok) {
+        const demoData = (await demoRes.json()) as {
+          items?: SoftwareDemoItem[];
+          demos?: SoftwareDemoItem[];
+        };
+        const list = demoData.items ?? demoData.demos;
+        if (Array.isArray(list)) {
+          onDemosSynced(list);
+        }
+      }
+    } catch {
+      // Ignore silent fetch error on static host
+    }
+  }, [ownAdminToken, isBrowserFallbackMode, onPortfolioSynced, onDemosSynced]);
+
+  useEffect(() => {
+    void loadAnalyticsSummary(analyticsRange);
+  }, [analyticsRange, loadAnalyticsSummary]);
+
+  useEffect(() => {
+    void loadEnquiries();
+    void loadManagedAssets();
+  }, [loadEnquiries, loadManagedAssets]);
+
+  const handleUpdateEnquiryStatus = async (id: string, status: EnquiryStatus) => {
+    if (isBrowserFallbackMode) {
+      setEnquiries((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, status, updatedAt: new Date().toISOString() } : item,
+        ),
+      );
+      return;
+    }
+    const res = await fetch(`/api/admin/enquiries/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownAdminToken}`,
+      },
+      body: JSON.stringify({ status }),
+    });
+    if (!res.ok) {
+      throw new Error('Could not update enquiry status.');
+    }
+    const data = (await res.json().catch(() => ({}))) as {
+      item?: CustomerEnquiry;
+      enquiry?: CustomerEnquiry;
+    };
+    const updated = data.item ?? data.enquiry;
+    setEnquiries((prev) =>
+      prev.map((item) =>
+        item.id === id ? updated ?? { ...item, status, updatedAt: new Date().toISOString() } : item,
+      ),
+    );
+    onLogAdminAudit?.('ENQUIRY_STATUS_UPDATED', id, `Marked enquiry as ${status}.`);
+    void loadAnalyticsSummary(analyticsRange);
+  };
+
+  const handleSavePortfolioProject = async (payload: Partial<PortfolioItem>, editId?: string) => {
+    if (isBrowserFallbackMode) {
+      if (editId) {
+        onPortfolioSynced(
+          portfolioItems.map((p) => (p.id === editId ? ({ ...p, ...payload } as PortfolioItem) : p)),
+        );
+      } else {
+        const item: PortfolioItem = {
+          id: `pf_${Date.now().toString(36)}`,
+          title: payload.title || 'Untitled Project',
+          category: payload.category || 'Website Development',
+          label: payload.label || 'Live Project',
+          description: payload.description || '',
+          imageUrl: payload.imageUrl || HERO_IMAGE_PATH,
+          technologies: payload.technologies || [],
+          highlights: payload.highlights || [],
+          featured: payload.featured ?? false,
+          liveUrl: payload.liveUrl || '',
+          demoId: payload.demoId || '',
+          statusNote: payload.statusNote || '',
+        };
+        onPortfolioSynced([item, ...portfolioItems]);
+      }
+      onLogAdminAudit?.(
+        editId ? 'PORTFOLIO_UPDATED' : 'PORTFOLIO_ADDED',
+        payload.title || editId || 'PROJECT',
+        editId ? 'Updated portfolio project.' : 'Added portfolio project.',
+      );
+      return;
+    }
+
+    const endpoint = editId
+      ? `/api/admin/portfolio/${encodeURIComponent(editId)}`
+      : '/api/admin/portfolio';
+    const res = await fetch(endpoint, {
+      method: editId ? 'PUT' : 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownAdminToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      items?: PortfolioItem[];
+      item?: PortfolioItem;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not save portfolio project.');
+    }
+    if (Array.isArray(data.items)) {
+      onPortfolioSynced(data.items);
+    } else if (data.item) {
+      onPortfolioSynced(
+        editId
+          ? portfolioItems.map((p) => (p.id === editId ? data.item! : p))
+          : [data.item, ...portfolioItems],
+      );
+    } else {
+      await loadManagedAssets();
+    }
+    onLogAdminAudit?.(
+      editId ? 'PORTFOLIO_UPDATED' : 'PORTFOLIO_ADDED',
+      payload.title || editId || 'PROJECT',
+      editId ? 'Updated portfolio project.' : 'Added new portfolio project.',
+    );
+  };
+
+  const handleDeletePortfolioProject = async (id: string) => {
+    const target = portfolioItems.find((p) => p.id === id);
+    if (isBrowserFallbackMode) {
+      onPortfolioSynced(portfolioItems.filter((p) => p.id !== id));
+      onLogAdminAudit?.('PORTFOLIO_DELETED', target?.title || id, 'Deleted portfolio project.');
+      return;
+    }
+    const res = await fetch(`/api/admin/portfolio/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${ownAdminToken}` },
+    });
+    if (res.ok) {
+      onPortfolioSynced(portfolioItems.filter((p) => p.id !== id));
+      onLogAdminAudit?.('PORTFOLIO_DELETED', target?.title || id, 'Deleted portfolio project.');
+    }
+  };
+
+  const handleAddSoftwareDemo = async (payload: Partial<SoftwareDemoItem>) => {
+    if (isBrowserFallbackMode) {
+      const next: SoftwareDemoItem = {
+        id: `demo_${Date.now().toString(36)}`,
+        slug: 'custom',
+        builtInType: 'custom',
+        title: payload.title || 'Custom Demo',
+        category: payload.category || 'Business Software',
+        badge: payload.badge || 'DEMO',
+        summary: payload.summary || '',
+        highlights: payload.highlights || ['Interactive browser demo'],
+        active: true,
+        externalUrl: payload.externalUrl || '',
+        updatedAt: new Date().toISOString(),
+      };
+      onDemosSynced([...softwareDemos, next]);
+      onLogAdminAudit?.('DEMO_ADDED', next.title, 'Added software demo.');
+      return;
+    }
+    const res = await fetch('/api/admin/demos', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownAdminToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      items?: SoftwareDemoItem[];
+      demos?: SoftwareDemoItem[];
+      item?: SoftwareDemoItem;
+    };
+    if (res.ok) {
+      const list = data.items ?? data.demos;
+      if (Array.isArray(list)) {
+        onDemosSynced(list);
+      } else if (data.item) {
+        onDemosSynced([...softwareDemos, data.item]);
+      } else {
+        await loadManagedAssets();
+      }
+      onLogAdminAudit?.('DEMO_ADDED', payload.title || 'DEMO', 'Added software demo.');
+    }
+  };
+
+  const handleUpdateSoftwareDemo = async (id: string, payload: Partial<SoftwareDemoItem>) => {
+    if (isBrowserFallbackMode) {
+      onDemosSynced(
+        softwareDemos.map((d) =>
+          d.id === id ? ({ ...d, ...payload, updatedAt: new Date().toISOString() } as SoftwareDemoItem) : d,
+        ),
+      );
+      onLogAdminAudit?.('DEMO_UPDATED', id, 'Updated software demo settings.');
+      return;
+    }
+    const res = await fetch(`/api/admin/demos/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownAdminToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      items?: SoftwareDemoItem[];
+      demos?: SoftwareDemoItem[];
+      item?: SoftwareDemoItem;
+    };
+    if (res.ok) {
+      const list = data.items ?? data.demos;
+      if (Array.isArray(list)) {
+        onDemosSynced(list);
+      } else if (data.item) {
+        onDemosSynced(softwareDemos.map((d) => (d.id === id ? data.item! : d)));
+      } else {
+        await loadManagedAssets();
+      }
+      onLogAdminAudit?.('DEMO_UPDATED', id, 'Updated software demo.');
+    }
+  };
+
+  const handleDeleteSoftwareDemo = async (id: string) => {
+    const target = softwareDemos.find((d) => d.id === id);
+    if (isBrowserFallbackMode) {
+      onDemosSynced(softwareDemos.filter((d) => d.id !== id));
+      onLogAdminAudit?.('DEMO_DELETED', target?.title || id, 'Deleted software demo.');
+      return;
+    }
+    const res = await fetch(`/api/admin/demos/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${ownAdminToken}` },
+    });
+    if (res.ok) {
+      onDemosSynced(softwareDemos.filter((d) => d.id !== id));
+      onLogAdminAudit?.('DEMO_DELETED', target?.title || id, 'Deleted software demo.');
+    }
+  };
 
   // Pricing editor state
   const [pricingDraft, setPricingDraft] = useState<PricingConfig>(pricingConfig);
@@ -334,13 +675,24 @@ export function AdminDeskSection({
     setNewFaqAnswer('');
   };
 
+  const newEnquiriesCount = enquiries.filter((e) => e.status === 'NEW').length;
+
   const TABS: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'analytics', label: 'Visitor Analytics', icon: BarChart3 },
+    {
+      id: 'enquiries',
+      label: `Enquiries (${newEnquiriesCount > 0 ? `${newEnquiriesCount} New / ` : ''}${enquiries.length})`,
+      icon: Inbox,
+    },
+    { id: 'portfolio_mgmt', label: `Portfolio (${portfolioItems.length})`, icon: FolderKanban },
+    { id: 'demos_mgmt', label: `Live Demos (${softwareDemos.length})`, icon: FlaskConical },
+    { id: 'reports', label: 'Reports & CSV', icon: FileSpreadsheet },
     { id: 'orders', label: `Orders (${orders.length})`, icon: ClipboardCheck },
     { id: 'payments', label: `Payments (${payments.length})`, icon: CreditCard },
     { id: 'services', label: `Services & Pricing (${services.length})`, icon: Sliders },
-    { id: 'dashboard_cms', label: 'Dashboard & CMS', icon: LayoutTemplate },
-    { id: 'maya_ai', label: `Maya AI Settings (${mayaLogs.length})`, icon: Bot },
+    { id: 'dashboard_cms', label: 'Dashboard CMS', icon: LayoutTemplate },
+    { id: 'maya_ai', label: `Maya AI (${mayaLogs.length})`, icon: Bot },
     { id: 'coupons_faqs', label: 'Coupons & FAQs', icon: Tag },
     { id: 'support', label: `Support (${tickets.length + callbacks.length})`, icon: HelpCircle },
     { id: 'audit', label: `Audit Logs (${auditLogs.length})`, icon: FileClock },
@@ -416,9 +768,24 @@ export function AdminDeskSection({
         </div>
       </div>
 
+      {platformNotice && (
+        <div className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+          {platformNotice}
+        </div>
+      )}
+
       {/* TAB: OVERVIEW */}
       {activeTab === 'overview' && (
         <div className="space-y-6">
+          <AdminOverviewAnalyticsStrip
+            summary={analyticsSummary}
+            loading={analyticsLoading}
+            onRefresh={() => {
+              void loadAnalyticsSummary(analyticsRange);
+              void loadEnquiries();
+            }}
+          />
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-slate-200 rounded-xl p-5">
               <p className="text-xs text-slate-500">Verified Revenue (INR)</p>
@@ -497,6 +864,58 @@ export function AdminDeskSection({
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB: VISITOR ANALYTICS & REFERRAL SOURCES */}
+      {activeTab === 'analytics' && (
+        <AdminAnalyticsView
+          summary={analyticsSummary}
+          range={analyticsRange}
+          loading={analyticsLoading}
+          ownAdminToken={ownAdminToken}
+          onChangeRange={setAnalyticsRange}
+          onRefresh={() => void loadAnalyticsSummary(analyticsRange)}
+        />
+      )}
+
+      {/* TAB: CUSTOMER ENQUIRIES */}
+      {activeTab === 'enquiries' && (
+        <AdminEnquiriesView
+          enquiries={enquiries}
+          ownAdminToken={ownAdminToken}
+          onUpdateStatus={handleUpdateEnquiryStatus}
+          onRefresh={() => void loadEnquiries()}
+        />
+      )}
+
+      {/* TAB: PORTFOLIO MANAGEMENT */}
+      {activeTab === 'portfolio_mgmt' && (
+        <AdminPortfolioManagementView
+          portfolioItems={portfolioItems}
+          demos={softwareDemos}
+          onSaveProject={handleSavePortfolioProject}
+          onDeleteProject={handleDeletePortfolioProject}
+        />
+      )}
+
+      {/* TAB: SOFTWARE DEMOS MANAGEMENT */}
+      {activeTab === 'demos_mgmt' && (
+        <AdminDemosManagementView
+          demos={softwareDemos}
+          onAddDemo={handleAddSoftwareDemo}
+          onUpdateDemo={handleUpdateSoftwareDemo}
+          onDeleteDemo={handleDeleteSoftwareDemo}
+        />
+      )}
+
+      {/* TAB: REPORTS & CSV EXPORTS */}
+      {activeTab === 'reports' && (
+        <AdminReportsView
+          summary={analyticsSummary}
+          range={analyticsRange}
+          ownAdminToken={ownAdminToken}
+          onChangeRange={setAnalyticsRange}
+        />
       )}
 
       {/* TAB: ORDERS MANAGEMENT */}

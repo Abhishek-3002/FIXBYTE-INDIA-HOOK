@@ -11,6 +11,25 @@ import {
   generateBase32Secret,
   verifyTotpCode,
 } from './src/utils/totp.ts';
+import {
+  REFERRAL_SOURCES,
+  aggregateAnalytics,
+  buildCsv,
+  classifyTrafficSource,
+  parseUserAgent,
+  sanitizePagePath,
+} from './src/utils/analytics.ts';
+import { DEFAULT_PORTFOLIO_ITEMS, DEFAULT_SOFTWARE_DEMOS } from './src/data/catalog.ts';
+import type {
+  AnalyticsRange,
+  CustomerEnquiry,
+  EnquiryStatus,
+  PortfolioItem,
+  ReferralResponseRecord,
+  ReferralSourceOption,
+  SoftwareDemoItem,
+  VisitorEventRecord,
+} from './src/types/fixbyte.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -57,6 +76,7 @@ const ALLOWED_OWNER_EMAILS = [
 ] as const;
 const OWN_VAULT_PATH = path.resolve(__dirname, '.own-admin-vault.json');
 const CUSTOMER_ACCOUNTS_PATH = path.resolve(__dirname, '.customer-accounts.json');
+const PLATFORM_DB_PATH = path.resolve(__dirname, '.fixbyte-platform-db.json');
 const FIREBASE_CONFIG_PATH = path.resolve(__dirname, 'firebase-applet-config.json');
 const SESSION_SIGNING_KEY =
   process.env.ADMIN_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
@@ -91,6 +111,138 @@ const activeOwnChallenges = new Map<string, { email: string; expiresAt: number }
 const revokedAdminTokens = new Set<string>();
 const revokedCustomerTokens = new Set<string>();
 let lastUsedTotpStep = -1;
+
+interface PlatformDatabase {
+  visits: VisitorEventRecord[];
+  referrals: ReferralResponseRecord[];
+  enquiries: CustomerEnquiry[];
+  portfolio: PortfolioItem[];
+  demos: SoftwareDemoItem[];
+}
+
+const activeHeartbeats: Record<string, { lastSeenAt: number; visitorId: string; path: string }> = {};
+
+function loadPlatformDb(): PlatformDatabase {
+  const fallback: PlatformDatabase = {
+    visits: [],
+    referrals: [],
+    enquiries: [],
+    portfolio: [...DEFAULT_PORTFOLIO_ITEMS],
+    demos: [...DEFAULT_SOFTWARE_DEMOS],
+  };
+  try {
+    if (!fs.existsSync(PLATFORM_DB_PATH)) {
+      return fallback;
+    }
+    const parsed = JSON.parse(fs.readFileSync(PLATFORM_DB_PATH, 'utf8')) as Partial<PlatformDatabase>;
+    return {
+      visits: Array.isArray(parsed.visits) ? parsed.visits : [],
+      referrals: Array.isArray(parsed.referrals) ? parsed.referrals : [],
+      enquiries: Array.isArray(parsed.enquiries) ? parsed.enquiries : [],
+      portfolio:
+        Array.isArray(parsed.portfolio) && parsed.portfolio.length > 0
+          ? parsed.portfolio
+          : [...DEFAULT_PORTFOLIO_ITEMS],
+      demos:
+        Array.isArray(parsed.demos) && parsed.demos.length > 0
+          ? parsed.demos
+          : [...DEFAULT_SOFTWARE_DEMOS],
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function savePlatformDb(dbData: PlatformDatabase): void {
+  // Keep visitor logs bounded to latest 15,000 events for fast JSON I/O
+  const bounded: PlatformDatabase = {
+    ...dbData,
+    visits: dbData.visits.slice(-15000),
+  };
+  fs.writeFileSync(PLATFORM_DB_PATH, JSON.stringify(bounded, null, 2), { mode: 0o600 });
+}
+
+function inferApproxLocation(req: Request, timezoneRaw?: string): string {
+  const city =
+    (req.headers['x-appengine-city'] as string | undefined) ||
+    (req.headers['x-vercel-ip-city'] as string | undefined) ||
+    (req.headers['cf-ipcity'] as string | undefined) ||
+    '';
+  const region =
+    (req.headers['x-appengine-region'] as string | undefined) ||
+    (req.headers['x-vercel-ip-country-region'] as string | undefined) ||
+    '';
+  const country =
+    (req.headers['x-appengine-country'] as string | undefined) ||
+    (req.headers['x-vercel-ip-country'] as string | undefined) ||
+    (req.headers['cf-ipcountry'] as string | undefined) ||
+    '';
+
+  const cleanPart = (v: string) => {
+    try {
+      return decodeURIComponent(v).trim().slice(0, 48);
+    } catch {
+      return v.trim().slice(0, 48);
+    }
+  };
+
+  const parts = [cleanPart(city), cleanPart(region), cleanPart(country)].filter(
+    (p) => p && p.toLowerCase() !== 'unknown' && p !== 'ZZ',
+  );
+  if (parts.length > 0) {
+    return parts.join(', ');
+  }
+
+  const tz = (timezoneRaw || '').trim();
+  if (tz === 'Asia/Kolkata' || tz === 'Asia/Calcutta') return 'India (IST)';
+  if (tz.includes('/')) return tz.replace(/_/g, ' ').slice(0, 48);
+  return 'Unavailable';
+}
+
+function isSafeImageSrc(src: string): boolean {
+  const trimmed = src.trim();
+  if (!trimmed || trimmed.length > 1_800_000) return false;
+  if (trimmed.startsWith('/src/assets/images/')) return true;
+  if (/^https:\/\/[^\s]+$/i.test(trimmed)) return true;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) return true;
+  return false;
+}
+
+function isSafeExternalUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed || trimmed === 'SELF_ORIGIN') return true;
+  return /^https?:\/\/[^\s]{3,300}$/i.test(trimmed);
+}
+
+async function requireAdminAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const authHeader = String(req.headers.authorization || '');
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) {
+    res.status(401).json({ error: 'Unauthorized. Owner Admin verification is required.' });
+    return;
+  }
+
+  const ownCheck = verifyOwnAdminToken(token);
+  if (ownCheck.valid && ownCheck.email) {
+    (req as Request & { adminEmail?: string }).adminEmail = ownCheck.email;
+    next();
+    return;
+  }
+
+  // Also support verified Owner Firebase ID token
+  const fbUser = await verifyFirebaseIdToken(token);
+  if (
+    fbUser &&
+    fbUser.emailVerified &&
+    (ALLOWED_OWNER_EMAILS as readonly string[]).includes(fbUser.email)
+  ) {
+    (req as Request & { adminEmail?: string }).adminEmail = fbUser.email;
+    next();
+    return;
+  }
+
+  res.status(401).json({ error: 'Unauthorized. Invalid or expired Owner Admin session.' });
+}
 
 function getFirebaseWebApiKey(): string | null {
   try {
@@ -566,10 +718,631 @@ async function callOpenAiChat(params: {
 async function startServer() {
   const app = express();
 
-  app.use(express.json({ limit: '128kb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'FIXBYTE INDIA' });
+  });
+
+  // =========================================================================
+  // PUBLIC VISITOR ANALYTICS, REFERRALS, ENQUIRIES, PORTFOLIO & LIVE DEMOS
+  // =========================================================================
+  app.post('/api/analytics/track', apiRateLimiter(90), (req: Request, res: Response) => {
+    const body = req.body as {
+      consent?: unknown;
+      visitorId?: unknown;
+      sessionId?: unknown;
+      path?: unknown;
+      landingPage?: unknown;
+      referrer?: unknown;
+      utmSource?: unknown;
+      timezone?: unknown;
+    };
+
+    if (body?.consent !== true) {
+      res.status(200).json({ tracked: false, reason: 'consent_not_granted' });
+      return;
+    }
+
+    const visitorId =
+      typeof body?.visitorId === 'string' && /^[a-zA-Z0-9_-]{6,64}$/.test(body.visitorId)
+        ? body.visitorId
+        : '';
+    const sessionId =
+      typeof body?.sessionId === 'string' && /^[a-zA-Z0-9_-]{6,64}$/.test(body.sessionId)
+        ? body.sessionId
+        : '';
+
+    if (!visitorId || !sessionId) {
+      res.status(400).json({ error: 'Invalid visitor tracking identifiers.' });
+      return;
+    }
+
+    const pagePath = sanitizePagePath(typeof body?.path === 'string' ? body.path : '/');
+    const landingPage = sanitizePagePath(
+      typeof body?.landingPage === 'string' ? body.landingPage : pagePath,
+    );
+    const referrer = typeof body?.referrer === 'string' ? body.referrer.trim().slice(0, 300) : '';
+    const utmSource = typeof body?.utmSource === 'string' ? body.utmSource.trim().slice(0, 60) : '';
+    const timezone = typeof body?.timezone === 'string' ? body.timezone.trim().slice(0, 64) : '';
+
+    const nowMs = Date.now();
+    activeHeartbeats[sessionId] = { lastSeenAt: nowMs, visitorId, path: pagePath };
+
+    // Prune stale heartbeats older than 15 min
+    for (const [k, v] of Object.entries(activeHeartbeats)) {
+      if (nowMs - v.lastSeenAt > 15 * 60_000) {
+        delete activeHeartbeats[k];
+      }
+    }
+
+    const dbData = loadPlatformDb();
+    // Deduplicate rapid double-fire / refresh spam within 10s for identical (sessionId, path)
+    const recentSame = [...dbData.visits]
+      .reverse()
+      .find(
+        (v) =>
+          v.sessionId === sessionId &&
+          v.path === pagePath &&
+          nowMs - Date.parse(v.createdAt) < 10_000,
+      );
+
+    if (recentSame) {
+      res.json({ tracked: true, deduplicated: true });
+      return;
+    }
+
+    const ua = parseUserAgent(String(req.headers['user-agent'] || ''));
+    const event: VisitorEventRecord = {
+      id: `vis_${crypto.randomBytes(8).toString('hex')}`,
+      visitorId,
+      sessionId,
+      path: pagePath,
+      landingPage,
+      referrer,
+      trafficSource: classifyTrafficSource(referrer, utmSource),
+      device: ua.device,
+      browser: ua.browser,
+      os: ua.os,
+      location: inferApproxLocation(req, timezone),
+      createdAt: new Date(nowMs).toISOString(),
+    };
+
+    dbData.visits.push(event);
+    savePlatformDb(dbData);
+    res.json({ tracked: true });
+  });
+
+  app.post('/api/analytics/heartbeat', apiRateLimiter(90), (req: Request, res: Response) => {
+    const body = req.body as {
+      consent?: unknown;
+      visitorId?: unknown;
+      sessionId?: unknown;
+      path?: unknown;
+    };
+    if (body?.consent !== true) {
+      res.json({ ok: false });
+      return;
+    }
+    const visitorId =
+      typeof body?.visitorId === 'string' && /^[a-zA-Z0-9_-]{6,64}$/.test(body.visitorId)
+        ? body.visitorId
+        : '';
+    const sessionId =
+      typeof body?.sessionId === 'string' && /^[a-zA-Z0-9_-]{6,64}$/.test(body.sessionId)
+        ? body.sessionId
+        : '';
+    if (!visitorId || !sessionId) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    activeHeartbeats[sessionId] = {
+      lastSeenAt: Date.now(),
+      visitorId,
+      path: sanitizePagePath(typeof body?.path === 'string' ? body.path : '/'),
+    };
+    res.json({ ok: true });
+  });
+
+  // "आपको FIXBYTE INDIA के बारे में कैसे पता चला?" Referral Source Submission
+  app.post('/api/referrals', apiRateLimiter(20), (req: Request, res: Response) => {
+    const body = req.body as {
+      visitorId?: unknown;
+      source?: unknown;
+      otherDetail?: unknown;
+    };
+    const visitorId =
+      typeof body?.visitorId === 'string' && /^[a-zA-Z0-9_-]{6,64}$/.test(body.visitorId)
+        ? body.visitorId
+        : `anon_${crypto.randomBytes(6).toString('hex')}`;
+    const sourceRaw = typeof body?.source === 'string' ? body.source.trim() : '';
+    const otherDetail =
+      typeof body?.otherDetail === 'string' ? body.otherDetail.trim().slice(0, 120) : undefined;
+
+    if (!(REFERRAL_SOURCES as readonly string[]).includes(sourceRaw)) {
+      res.status(400).json({ error: 'Please select a valid discovery option.' });
+      return;
+    }
+
+    const dbData = loadPlatformDb();
+    const existing = dbData.referrals.find((r) => r.visitorId === visitorId);
+    if (existing) {
+      res.json({ saved: true, alreadyAnswered: true, source: existing.source });
+      return;
+    }
+
+    const record: ReferralResponseRecord = {
+      id: `ref_${crypto.randomBytes(6).toString('hex')}`,
+      visitorId,
+      source: sourceRaw as ReferralSourceOption,
+      ...(otherDetail ? { otherDetail } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    dbData.referrals.push(record);
+    savePlatformDb(dbData);
+    res.status(201).json({ saved: true, alreadyAnswered: false, id: record.id });
+  });
+
+  // Public Customer Project Enquiry Form (rate-limited + honeypot spam protection + strict server validation)
+  app.post('/api/enquiries', apiRateLimiter(12), (req: Request, res: Response) => {
+    const body = req.body as {
+      customerName?: unknown;
+      phone?: unknown;
+      email?: unknown;
+      serviceRequested?: unknown;
+      message?: unknown;
+      companyWebsite?: unknown; // honeypot
+    };
+
+    // Honeypot trap: bots fill hidden companyWebsite; silently reject without saving
+    if (typeof body?.companyWebsite === 'string' && body.companyWebsite.trim().length > 0) {
+      res.status(200).json({ submitted: true });
+      return;
+    }
+
+    const customerName =
+      typeof body?.customerName === 'string' ? body.customerName.trim().slice(0, 80) : '';
+    const rawPhone = typeof body?.phone === 'string' ? body.phone.replace(/\D/g, '') : '';
+    const phone =
+      rawPhone.length === 12 && rawPhone.startsWith('91')
+        ? rawPhone.slice(2)
+        : rawPhone.length === 11 && rawPhone.startsWith('0')
+          ? rawPhone.slice(1)
+          : rawPhone;
+    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase().slice(0, 160) : '';
+    const serviceRequested =
+      typeof body?.serviceRequested === 'string'
+        ? body.serviceRequested.trim().slice(0, 100)
+        : '';
+    const message = typeof body?.message === 'string' ? body.message.trim().slice(0, 1500) : '';
+
+    if (customerName.length < 2) {
+      res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
+      return;
+    }
+    if (!/^[6-9]\d{9}$/.test(phone)) {
+      res.status(400).json({ error: 'Please enter a valid 10-digit Indian mobile number.' });
+      return;
+    }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address or leave it blank.' });
+      return;
+    }
+    if (serviceRequested.length < 2) {
+      res.status(400).json({ error: 'Please select a service.' });
+      return;
+    }
+    if (message.length < 10) {
+      res.status(400).json({ error: 'Please describe your requirement in at least 10 characters.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const enquiry: CustomerEnquiry = {
+      id: `enq_${crypto.randomBytes(6).toString('hex')}`,
+      customerName,
+      phone,
+      email,
+      serviceRequested,
+      message,
+      status: 'NEW',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const dbData = loadPlatformDb();
+    dbData.enquiries.unshift(enquiry);
+    savePlatformDb(dbData);
+    res.status(201).json({ submitted: true, id: enquiry.id, createdAt: enquiry.createdAt });
+  });
+
+  // Public Portfolio & Active Demos Read Endpoints (zero PII)
+  app.get('/api/portfolio', (_req, res) => {
+    const dbData = loadPlatformDb();
+    res.json({ items: dbData.portfolio });
+  });
+
+  app.get('/api/demos', (_req, res) => {
+    const dbData = loadPlatformDb();
+    res.json({ items: dbData.demos.filter((d) => d.active) });
+  });
+
+  // =========================================================================
+  // PROTECTED OWNER ADMIN API ROUTES (STRICT 2FA / VERIFIED OWNER TOKEN REQUIRED)
+  // =========================================================================
+  app.get('/api/admin/analytics/summary', requireAdminAuth, (req: Request, res: Response) => {
+    const rawRange = String(req.query.range || 'daily').toLowerCase();
+    const range: AnalyticsRange =
+      rawRange === 'weekly' || rawRange === 'monthly' ? rawRange : 'daily';
+    const dbData = loadPlatformDb();
+    const customerCount = loadCustomerAccounts().length;
+    const summary = aggregateAnalytics({
+      visits: dbData.visits,
+      activeHeartbeats,
+      referrals: dbData.referrals,
+      enquiries: dbData.enquiries,
+      registeredCustomersCount: customerCount,
+      range,
+    });
+    res.json(summary);
+  });
+
+  app.get('/api/admin/analytics/export.csv', requireAdminAuth, (_req: Request, res: Response) => {
+    const dbData = loadPlatformDb();
+    const csv = buildCsv(
+      [
+        'Visit ID',
+        'Date & Time (UTC)',
+        'Visitor ID',
+        'Session ID',
+        'Page Path',
+        'Landing Page',
+        'Traffic Source',
+        'Device',
+        'Browser',
+        'OS',
+        'Approx Location',
+      ],
+      dbData.visits.map((v) => [
+        v.id,
+        v.createdAt,
+        v.visitorId,
+        v.sessionId,
+        v.path,
+        v.landingPage,
+        v.trafficSource,
+        v.device,
+        v.browser,
+        v.os,
+        v.location,
+      ]),
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="fixbyte-visitor-analytics.csv"');
+    res.send(csv);
+  });
+
+  app.get('/api/admin/referrals/export.csv', requireAdminAuth, (_req: Request, res: Response) => {
+    const dbData = loadPlatformDb();
+    const csv = buildCsv(
+      ['Response ID', 'Date & Time (UTC)', 'Visitor ID', 'How Found Us', 'Other Detail'],
+      dbData.referrals.map((r) => [
+        r.id,
+        r.createdAt,
+        r.visitorId,
+        r.source,
+        r.otherDetail || '',
+      ]),
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="fixbyte-referral-sources.csv"');
+    res.send(csv);
+  });
+
+  app.get('/api/admin/enquiries', requireAdminAuth, (_req: Request, res: Response) => {
+    const dbData = loadPlatformDb();
+    res.json({ items: dbData.enquiries });
+  });
+
+  app.patch('/api/admin/enquiries/:id', requireAdminAuth, (req: Request, res: Response) => {
+    const id = String(req.params.id || '');
+    const statusRaw = String((req.body as { status?: unknown })?.status || '').toUpperCase();
+    const allowed: EnquiryStatus[] = ['NEW', 'CONTACTED', 'CONVERTED', 'REJECTED'];
+    if (!(allowed as string[]).includes(statusRaw)) {
+      res.status(400).json({ error: 'Invalid enquiry status.' });
+      return;
+    }
+
+    const dbData = loadPlatformDb();
+    const target = dbData.enquiries.find((e) => e.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Enquiry not found.' });
+      return;
+    }
+    target.status = statusRaw as EnquiryStatus;
+    target.updatedAt = new Date().toISOString();
+    savePlatformDb(dbData);
+    res.json({ item: target });
+  });
+
+  app.get('/api/admin/enquiries/export.csv', requireAdminAuth, (_req: Request, res: Response) => {
+    const dbData = loadPlatformDb();
+    const csv = buildCsv(
+      ['Enquiry ID', 'Date (UTC)', 'Customer Name', 'Phone', 'Email', 'Service Requested', 'Status', 'Message'],
+      dbData.enquiries.map((e) => [
+        e.id,
+        e.createdAt,
+        e.customerName,
+        e.phone,
+        e.email,
+        e.serviceRequested,
+        e.status,
+        e.message,
+      ]),
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="fixbyte-enquiries.csv"');
+    res.send(csv);
+  });
+
+  // Protected Portfolio Management CRUD
+  app.get('/api/admin/portfolio', requireAdminAuth, (_req: Request, res: Response) => {
+    res.json({ items: loadPlatformDb().portfolio });
+  });
+
+  app.post('/api/admin/portfolio', requireAdminAuth, (req: Request, res: Response) => {
+    const body = req.body as Partial<PortfolioItem>;
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
+    const category = typeof body.category === 'string' ? body.category.trim().slice(0, 80) : '';
+    const description =
+      typeof body.description === 'string' ? body.description.trim().slice(0, 600) : '';
+    const imageUrl = typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
+    const liveUrl = typeof body.liveUrl === 'string' ? body.liveUrl.trim().slice(0, 300) : '';
+    const demoId = typeof body.demoId === 'string' ? body.demoId.trim().slice(0, 60) : '';
+    const statusNote =
+      typeof body.statusNote === 'string' ? body.statusNote.trim().slice(0, 200) : '';
+    const allowedLabels: PortfolioItem['label'][] = [
+      'Live Project',
+      'Approved Client Work',
+      'Prototype',
+      'Demo Project',
+      'Concept Design',
+    ];
+    const label = allowedLabels.includes(body.label as PortfolioItem['label'])
+      ? (body.label as PortfolioItem['label'])
+      : 'Approved Client Work';
+
+    if (title.length < 2 || category.length < 2 || description.length < 8) {
+      res.status(400).json({ error: 'Project title, category, and description are required.' });
+      return;
+    }
+    if (!isSafeImageSrc(imageUrl)) {
+      res.status(400).json({ error: 'Provide a valid HTTPS image URL, built-in asset, or uploaded image (PNG/JPG/WEBP under 1.5MB).' });
+      return;
+    }
+    if (!isSafeExternalUrl(liveUrl)) {
+      res.status(400).json({ error: 'Live URL must start with https:// or http://.' });
+      return;
+    }
+
+    const technologies = Array.isArray(body.technologies)
+      ? body.technologies
+          .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+          .map((t) => t.trim().slice(0, 32))
+          .slice(0, 8)
+      : [];
+    const highlights = Array.isArray(body.highlights)
+      ? body.highlights
+          .filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+          .map((h) => h.trim().slice(0, 140))
+          .slice(0, 6)
+      : ['Built by FIXBYTE INDIA'];
+
+    const item: PortfolioItem = {
+      id: `port_${crypto.randomBytes(5).toString('hex')}`,
+      title,
+      category,
+      description,
+      label,
+      imageUrl,
+      technologies,
+      liveUrl,
+      ...(demoId ? { demoId } : {}),
+      ...(statusNote ? { statusNote } : {}),
+      highlights,
+      featured: true,
+    };
+
+    const dbData = loadPlatformDb();
+    dbData.portfolio.unshift(item);
+    savePlatformDb(dbData);
+    res.status(201).json({ item });
+  });
+
+  app.put('/api/admin/portfolio/:id', requireAdminAuth, (req: Request, res: Response) => {
+    const id = String(req.params.id || '');
+    const body = req.body as Partial<PortfolioItem>;
+    const dbData = loadPlatformDb();
+    const idx = dbData.portfolio.findIndex((p) => p.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Portfolio project not found.' });
+      return;
+    }
+    const existing = dbData.portfolio[idx];
+    const nextImage =
+      typeof body.imageUrl === 'string' && body.imageUrl.trim()
+        ? body.imageUrl.trim()
+        : existing.imageUrl;
+    const nextLiveUrl =
+      typeof body.liveUrl === 'string' ? body.liveUrl.trim().slice(0, 300) : existing.liveUrl ?? '';
+
+    if (!isSafeImageSrc(nextImage)) {
+      res.status(400).json({ error: 'Invalid project image source.' });
+      return;
+    }
+    if (!isSafeExternalUrl(nextLiveUrl)) {
+      res.status(400).json({ error: 'Live URL must start with https:// or http://.' });
+      return;
+    }
+
+    const updated: PortfolioItem = {
+      ...existing,
+      title: typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 120) : existing.title,
+      category: typeof body.category === 'string' && body.category.trim() ? body.category.trim().slice(0, 80) : existing.category,
+      description:
+        typeof body.description === 'string' && body.description.trim()
+          ? body.description.trim().slice(0, 600)
+          : existing.description,
+      label: body.label ?? existing.label,
+      imageUrl: nextImage,
+      liveUrl: nextLiveUrl,
+      demoId: typeof body.demoId === 'string' ? body.demoId.trim().slice(0, 60) : existing.demoId,
+      statusNote:
+        typeof body.statusNote === 'string'
+          ? body.statusNote.trim().slice(0, 200)
+          : existing.statusNote,
+      technologies: Array.isArray(body.technologies)
+        ? body.technologies
+            .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+            .map((t) => t.trim().slice(0, 32))
+            .slice(0, 8)
+        : existing.technologies,
+      highlights: Array.isArray(body.highlights)
+        ? body.highlights
+            .filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+            .map((h) => h.trim().slice(0, 140))
+            .slice(0, 6)
+        : existing.highlights,
+    };
+
+    dbData.portfolio[idx] = updated;
+    savePlatformDb(dbData);
+    res.json({ item: updated });
+  });
+
+  app.delete('/api/admin/portfolio/:id', requireAdminAuth, (req: Request, res: Response) => {
+    const id = String(req.params.id || '');
+    const dbData = loadPlatformDb();
+    const before = dbData.portfolio.length;
+    dbData.portfolio = dbData.portfolio.filter((p) => p.id !== id);
+    if (dbData.portfolio.length === before) {
+      res.status(404).json({ error: 'Portfolio project not found.' });
+      return;
+    }
+    savePlatformDb(dbData);
+    res.json({ deleted: true });
+  });
+
+  // Protected Software Demo Management CRUD
+  app.get('/api/admin/demos', requireAdminAuth, (_req: Request, res: Response) => {
+    res.json({ items: loadPlatformDb().demos });
+  });
+
+  app.post('/api/admin/demos', requireAdminAuth, (req: Request, res: Response) => {
+    const body = req.body as Partial<SoftwareDemoItem>;
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 100) : '';
+    const category = typeof body.category === 'string' ? body.category.trim().slice(0, 60) : '';
+    const summary = typeof body.summary === 'string' ? body.summary.trim().slice(0, 400) : '';
+    const badge = body.badge === 'PROTOTYPE' ? 'PROTOTYPE' : 'DEMO';
+    const externalUrl =
+      typeof body.externalUrl === 'string' ? body.externalUrl.trim().slice(0, 300) : '';
+    const allowedBuiltIn: SoftwareDemoItem['builtInType'][] = [
+      'crm',
+      'billing',
+      'inventory',
+      'medical',
+      'hotel',
+      'business',
+      'custom',
+    ];
+    const builtInType = allowedBuiltIn.includes(body.builtInType as SoftwareDemoItem['builtInType'])
+      ? (body.builtInType as SoftwareDemoItem['builtInType'])
+      : 'custom';
+
+    if (title.length < 2 || summary.length < 8) {
+      res.status(400).json({ error: 'Demo title and summary are required.' });
+      return;
+    }
+    if (externalUrl && !isSafeExternalUrl(externalUrl)) {
+      res.status(400).json({ error: 'External demo URL must start with https:// or http://.' });
+      return;
+    }
+
+    const demo: SoftwareDemoItem = {
+      id: `demo_${crypto.randomBytes(5).toString('hex')}`,
+      slug: title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'demo',
+      title,
+      category: category || 'Business Software',
+      badge,
+      summary,
+      highlights: Array.isArray(body.highlights)
+        ? body.highlights
+            .filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+            .map((h) => h.trim().slice(0, 100))
+            .slice(0, 5)
+        : ['Interactive sample workspace', 'Zero registration required'],
+      builtInType,
+      ...(externalUrl ? { externalUrl } : {}),
+      active: body.active !== false,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const dbData = loadPlatformDb();
+    dbData.demos.push(demo);
+    savePlatformDb(dbData);
+    res.status(201).json({ item: demo });
+  });
+
+  app.put('/api/admin/demos/:id', requireAdminAuth, (req: Request, res: Response) => {
+    const id = String(req.params.id || '');
+    const body = req.body as Partial<SoftwareDemoItem>;
+    const dbData = loadPlatformDb();
+    const idx = dbData.demos.findIndex((d) => d.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Demo item not found.' });
+      return;
+    }
+    const existing = dbData.demos[idx];
+    const nextExt =
+      typeof body.externalUrl === 'string' ? body.externalUrl.trim().slice(0, 300) : existing.externalUrl;
+    if (nextExt && !isSafeExternalUrl(nextExt)) {
+      res.status(400).json({ error: 'External demo URL must start with https:// or http://.' });
+      return;
+    }
+
+    const updated: SoftwareDemoItem = {
+      ...existing,
+      title: typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 100) : existing.title,
+      category:
+        typeof body.category === 'string' && body.category.trim()
+          ? body.category.trim().slice(0, 60)
+          : existing.category,
+      summary:
+        typeof body.summary === 'string' && body.summary.trim()
+          ? body.summary.trim().slice(0, 400)
+          : existing.summary,
+      badge: body.badge === 'PROTOTYPE' || body.badge === 'DEMO' ? body.badge : existing.badge,
+      active: typeof body.active === 'boolean' ? body.active : existing.active,
+      externalUrl: nextExt,
+      updatedAt: new Date().toISOString(),
+    };
+
+    dbData.demos[idx] = updated;
+    savePlatformDb(dbData);
+    res.json({ item: updated });
+  });
+
+  app.delete('/api/admin/demos/:id', requireAdminAuth, (req: Request, res: Response) => {
+    const id = String(req.params.id || '');
+    const dbData = loadPlatformDb();
+    const before = dbData.demos.length;
+    dbData.demos = dbData.demos.filter((d) => d.id !== id);
+    if (dbData.demos.length === before) {
+      res.status(404).json({ error: 'Demo item not found.' });
+      return;
+    }
+    savePlatformDb(dbData);
+    res.json({ deleted: true });
   });
 
   // =========================================================================

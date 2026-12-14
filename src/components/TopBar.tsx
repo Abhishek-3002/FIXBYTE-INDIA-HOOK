@@ -1,7 +1,6 @@
 import {
-  Bell,
   ClipboardList,
-  Headphones,
+  FlaskConical,
   Home,
   LayoutGrid,
   LogIn,
@@ -22,6 +21,7 @@ interface TopBarProps {
 const DESKTOP_NAV: { id: AppSection; label: string }[] = [
   { id: 'dashboard', label: 'Home' },
   { id: 'services', label: 'Services' },
+  { id: 'demos', label: 'Live Demos' },
   { id: 'orders', label: 'My Projects' },
   { id: 'payments', label: 'Payments' },
   { id: 'maya', label: 'Maya Help' },
@@ -43,7 +43,7 @@ export function TopBar({
   return (
     <>
       <header className="sticky top-0 z-40 h-14 md:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sm:gap-6">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           {/* Zone 1: Single-element brand wordmark */}
           <button
             type="button"
@@ -56,7 +56,7 @@ export function TopBar({
           {/* Zone 2: Clean single-line customer navigation links (NO Admin Desk) */}
           <nav
             aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600"
+            className="hidden lg:flex items-center gap-5 text-sm font-medium text-slate-600"
           >
             {DESKTOP_NAV.map((item) => {
               const isActive =
@@ -66,6 +66,7 @@ export function TopBar({
                 <button
                   key={item.id}
                   type="button"
+                  data-testid={`nav-${item.id}`}
                   onClick={() => onNavigate(item.id)}
                   aria-current={isActive ? 'page' : undefined}
                   className={`relative py-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-600 ${
@@ -124,17 +125,17 @@ export function TopBar({
         </div>
       </header>
 
-      {/* Mobile Bottom Navigation Bar (56px height; 5 customer-only tabs: Home, Services, My Projects, Support, Account) */}
+      {/* Mobile & Tablet Bottom Navigation Bar (56px height; 5 customer-only tabs) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 items-center"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 items-center"
       >
         {(
           [
             { id: 'dashboard', label: 'Home', icon: Home },
             { id: 'services', label: 'Services', icon: LayoutGrid },
-            { id: 'orders', label: 'My Projects', icon: ClipboardList },
-            { id: 'support', label: 'Support', icon: unreadNotifications > 0 ? Bell : Headphones },
+            { id: 'demos', label: 'Demos', icon: FlaskConical },
+            { id: 'orders', label: 'Projects', icon: ClipboardList },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -150,16 +151,8 @@ export function TopBar({
                 isActive ? 'text-blue-700 font-semibold' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
-              <div className="relative">
-                <Icon className="w-5 h-5" aria-hidden="true" />
-                {tab.id === 'support' && unreadNotifications > 0 && (
-                  <span className="sr-only">{unreadNotifications} unread notifications</span>
-                )}
-              </div>
-              <span className="text-[11px] leading-none whitespace-nowrap">
-                {tab.label}
-                {tab.id === 'support' && unreadNotifications > 0 ? ` (${unreadNotifications})` : ''}
-              </span>
+              <Icon className="w-5 h-5" aria-hidden="true" />
+              <span className="text-[11px] leading-none whitespace-nowrap">{tab.label}</span>
             </button>
           );
         })}
